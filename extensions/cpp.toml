@@ -1,0 +1,115 @@
+# C++ support for Sift, built into sift (see scripts/bundle_extensions.py).
+# Copy it to ~/.config/sift/extensions/ or <project>/.sift/extensions/ to customize it.
+# The C extension's memory-safety rules (strcpy, sprintf, format strings, system...) also
+# cover C++; this file adds C++-specific ones. Headers (.h) are read as C++.
+
+[language]
+name = "C++"
+extensions = [".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".h", ".ipp", ".tpp", ".inl"]
+line_comment = "//"
+block_comment = ["/*", "*/"]
+strings = ['"', "'"]
+decisions = ["if", "for", "while", "case", "catch", "&&", "||", "?"]
+test_files = ["_test.cc", "_test.cpp", "_unittest.cc", "_unittest.cpp", "Test.cpp", "Tests.cpp", "/unittest/"]
+
+[language.functions]
+# A definition head: specifiers, an optional return type, a possibly qualified name
+# (`Widget::draw`, `Widget::~Widget`), then `(`. Calls and prototypes end in `;` and are
+# skipped. Group 4 is the (qualified) name.
+pattern = '^((static|inline|virtual|explicit|constexpr|consteval|friend|extern|const|unsigned|signed|volatile|typename|struct|enum|class|\[\[\w+\]\])\s+)*([\w:<>,\*&\s]+?[\s\*&]+)?((\w+::)*~?\w+)\s*\([^;]*$'
+name_group = 4
+body = "braces"
+
+[[rule]]
+id = "cpp-naked-delete"
+languages = ["C++"]
+needle = "delete"
+pattern = '(^|[^\w])delete(\s+|\s*\[\s*\]\s*)[\w(*]'
+unless = ["operator delete"]
+category = "smell"
+severity = "low"
+message = "Manual delete: easy to leak or double-free"
+fix = "own the object with std::unique_ptr or a container"
+effort = 10
+skip_tests = true
+
+[[rule]]
+id = "cpp-naked-new"
+languages = ["C++"]
+needle = "new"
+pattern = '(^|[^\w])new\s+[\w:]+(<[^>]*>)?\s*[\(\[{;]'
+unless = ["operator new", "unique_ptr", "shared_ptr", "reset("]
+category = "smell"
+severity = "info"
+message = "Naked new: ownership isn't clear"
+fix = "use std::make_unique / std::make_shared"
+effort = 5
+skip_tests = true
+
+[[rule]]
+id = "cpp-shared-ptr-new"
+languages = ["C++"]
+needle = "shared_ptr"
+pattern = 'shared_ptr<[^;]*>\s*\w*\s*[({]\s*new\s'
+category = "smell"
+severity = "low"
+message = "shared_ptr built from new makes two allocations and can leak on exceptions"
+fix = "use std::make_shared"
+effort = 5
+
+[[rule]]
+id = "cpp-reinterpret-cast"
+languages = ["C++"]
+needle = "reinterpret_cast"
+pattern = 'reinterpret_cast\s*<'
+category = "security"
+severity = "low"
+message = "reinterpret_cast bypasses the type system; misuse is undefined behavior"
+fix = "prefer std::bit_cast, memcpy, or a safer design; document why it's sound"
+cwe = "CWE-843"
+effort = 15
+skip_tests = true
+
+[[rule]]
+id = "cpp-const-cast"
+languages = ["C++"]
+needle = "const_cast"
+pattern = 'const_cast\s*<'
+category = "smell"
+severity = "low"
+message = "const_cast breaks a promise; writing through it to a const object is undefined"
+fix = "fix the API's constness instead"
+effort = 10
+skip_tests = true
+
+[[rule]]
+id = "cpp-using-namespace-std"
+languages = ["C++"]
+needle = "using"
+pattern = '^\s*using\s+namespace\s+std\s*;'
+category = "smell"
+severity = "low"
+message = "using namespace std pulls every std name in (and into every includer, in a header)"
+fix = "qualify names, or use individual using-declarations in .cpp files"
+effort = 5
+
+[[rule]]
+id = "cpp-empty-catch"
+languages = ["C++"]
+needle = "catch"
+pattern = 'catch\s*\([^)]*\)\s*\{\s*\}'
+category = "smell"
+severity = "medium"
+message = "Empty catch block swallows errors"
+fix = "handle, log or rethrow"
+effort = 5
+
+[[rule]]
+id = "cpp-c-array-param"
+languages = ["C++"]
+pattern = '\(\s*(const\s+)?(char|int|float|double|uint8_t|unsigned char)\s*\*\s*\w+\s*,\s*(size_t|int|unsigned)\s+\w*(len|size|count|n)\w*\s*[,)]'
+category = "smell"
+severity = "info"
+message = "Pointer-and-length pair"
+fix = "pass std::span (or std::string_view) so the size travels with the data"
+effort = 10

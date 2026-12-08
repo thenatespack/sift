@@ -1,0 +1,84 @@
+# Dockerfiles and Containerfiles for Sift. Shell rules that also apply to RUN lines live in
+# shell.toml.
+
+[language]
+name = "Dockerfile"
+extensions = ["Dockerfile", "Containerfile", "Dockerfile.*", "*.dockerfile", "Containerfile.*"]
+line_comment = "#"
+strings = ['"', "'"]
+decisions = []
+
+[[rule]]
+id = "docker-latest-tag"
+languages = ["Dockerfile"]
+needle = "from"
+pattern = '^from\s+(--platform=\S+\s+)?\S+:latest(\s|$)'
+match = "lower"
+category = "smell"
+severity = "low"
+message = "Base image tagged :latest: builds change underneath you"
+fix = "pin a version tag, or better a digest (image@sha256:...)"
+cwe = "CWE-1357"
+effort = 5
+
+[[rule]]
+id = "docker-add-url"
+languages = ["Dockerfile"]
+needle = "add"
+pattern = '^add\s+(--\S+\s+)*https?://'
+match = "lower"
+category = "security"
+severity = "medium"
+message = "ADD from a URL downloads with no checksum"
+fix = "use ADD --checksum=sha256:..., or RUN curl plus a checksum check"
+cwe = "CWE-494"
+effort = 10
+
+[[rule]]
+id = "docker-secret-in-env"
+languages = ["Dockerfile"]
+pattern = '^(env|arg)\s+\w*(password|passwd|secret|token|api_key|apikey|access_key|private_key)\w*(\s*=|\s+\S)'
+match = "lower"
+category = "security"
+severity = "medium"
+message = "Secret passed with ENV or ARG: it's stored in the image's layers and history"
+fix = "use a build secret: RUN --mount=type=secret,id=... and docker build --secret"
+cwe = "CWE-538"
+effort = 20
+
+[[rule]]
+id = "docker-user-root"
+languages = ["Dockerfile"]
+needle = "user"
+pattern = '^user\s+(root|0)(:|\s|$)'
+match = "lower"
+category = "security"
+severity = "low"
+message = "Container set to run as root: a breakout gets root on the host's container runtime"
+fix = "create an unprivileged user and switch to it with USER at the end"
+cwe = "CWE-250"
+effort = 15
+
+[[rule]]
+id = "docker-sudo"
+languages = ["Dockerfile"]
+needle = "sudo"
+pattern = '^run\s.*(^|[;&|\s])sudo\s'
+match = "lower"
+category = "smell"
+severity = "low"
+message = "sudo in a Dockerfile: RUN already runs as the current USER"
+fix = "switch USER around the commands that need root"
+effort = 5
+
+[[rule]]
+id = "docker-apt-upgrade"
+languages = ["Dockerfile"]
+needle = "upgrade"
+pattern = '(apt-get|apt|yum|dnf|apk)\s+(-\S+\s+)*(dist-)?upgrade'
+match = "lower"
+category = "smell"
+severity = "info"
+message = "Package upgrade inside the image: builds stop being reproducible"
+fix = "update the base image instead"
+effort = 5

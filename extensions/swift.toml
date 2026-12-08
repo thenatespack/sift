@@ -1,0 +1,190 @@
+# Swift support for Sift, built into sift (see scripts/bundle_extensions.py).
+# Copy it to ~/.config/sift/extensions/ or <project>/.sift/extensions/ to customize it.
+
+[language]
+name = "Swift"
+extensions = [".swift"]
+line_comment = "//"
+block_comment = ["/*", "*/"]
+strings = ['"""', '"']
+multiline_strings = ['"""']
+decisions = ["if", "guard", "for", "while", "repeat", "case", "catch", "&&", "||", "??"]
+test_files = ["Tests/", "Tests.swift", "Test.swift", "Spec.swift"]
+
+[language.functions]
+# `func name(`, `func name<T>(`, `init(`, `init?(`, `subscript(`, after attributes and
+# modifiers. Group 3 is "func name", "init" or "subscript": the last word is used.
+pattern = '^((@\w+(\([^)]*\))?|public|private|fileprivate|internal|open|static|class|final|override|mutating|nonmutating|required|convenience|nonisolated|dynamic|optional|indirect|package)\s+)*(func\s+[^\s(<]+|init[?!]?|subscript)\s*(<[^>]*>)?\s*\('
+name_group = 4
+body = "braces"
+
+[[rule]]
+id = "swift-force-try"
+languages = ["Swift"]
+needle = "try!"
+pattern = 'try!'
+category = "smell"
+severity = "medium"
+message = "try! crashes the app when the call throws"
+fix = "handle the error with do/catch, or use try? when failure is expected"
+effort = 10
+skip_tests = true
+
+[[rule]]
+id = "swift-force-unwrap"
+languages = ["Swift"]
+needle = "!"
+pattern = '[\w\)\]]!(\.|\)|,|\]|\s*$)'
+exclude = 'IBOutlet'
+category = "smell"
+severity = "low"
+message = "Force unwrap crashes the app when the value is nil"
+fix = "unwrap with if let, guard let or ??"
+effort = 5
+skip_tests = true
+per_file = true
+
+[[rule]]
+id = "swift-force-cast"
+languages = ["Swift"]
+needle = "as!"
+pattern = '(^|[^\w])as!\s'
+category = "smell"
+severity = "low"
+message = "as! crashes the app when the cast fails"
+fix = "cast with as? and handle nil"
+effort = 5
+skip_tests = true
+
+[[rule]]
+id = "swift-fatal-error"
+languages = ["Swift"]
+needle = "fatalError"
+pattern = '(^|[^\w])fatalError\s*\('
+category = "smell"
+severity = "low"
+message = "fatalError crashes the app in release builds too"
+fix = "throw an error, or use assertionFailure for programmer mistakes caught in debug builds"
+effort = 10
+skip_tests = true
+
+[[rule]]
+id = "swift-unsafe-bitcast"
+languages = ["Swift"]
+needle = "unsafeBitCast"
+pattern = 'unsafeBitCast\s*\('
+category = "smell"
+severity = "medium"
+message = "unsafeBitCast reinterprets memory with no checks; a size or layout mismatch is undefined behavior"
+fix = "use a safe conversion, or withMemoryRebound with a comment explaining why it's sound"
+effort = 15
+
+[[rule]]
+id = "swift-unsafe-pointer"
+languages = ["Swift"]
+needle = "Unsafe"
+pattern = '(^|[^\w])Unsafe(Mutable)?(Raw)?(Buffer)?Pointer'
+category = "smell"
+severity = "info"
+message = "Unsafe pointer: no bounds or lifetime checks"
+fix = "keep it inside a small, documented wrapper"
+effort = 10
+per_file = true
+
+[[rule]]
+id = "swift-weak-hash"
+languages = ["Swift"]
+pattern = '(CC_MD5|CC_SHA1|Insecure\.MD5|Insecure\.SHA1)'
+category = "security"
+severity = "medium"
+message = "MD5 and SHA-1 are broken for security use"
+fix = "use SHA256 from CryptoKit (or HMAC for message authentication)"
+cwe = "CWE-328"
+effort = 15
+
+[[rule]]
+id = "swift-trust-all"
+languages = ["Swift"]
+needle = "URLCredential"
+pattern = 'URLCredential\s*\(\s*trust\s*:'
+category = "security"
+severity = "high"
+message = "Server trust accepted in an authentication challenge; if it isn't evaluated first, any certificate passes"
+fix = "evaluate the trust with SecTrustEvaluateWithError (or pin certificates) before using it"
+cwe = "CWE-295"
+effort = 30
+skip_tests = true
+
+[[rule]]
+id = "swift-userdefaults-secret"
+languages = ["Swift"]
+needle = "userdefaults"
+pattern = 'userdefaults.*\.set\(.*(password|passwd|token|secret|apikey|api_key|credential)'
+match = "lower"
+category = "security"
+severity = "medium"
+message = "Secret stored in UserDefaults, which is a plain-text file on the device and in backups"
+fix = "store it in the Keychain"
+cwe = "CWE-312"
+effort = 30
+
+[[rule]]
+id = "swift-sql-interpolation"
+languages = ["Swift"]
+needle = "sqlite3_"
+pattern = 'sqlite3_(exec|prepare(_v2|_v3)?)\s*\(.*\\\('
+match = "raw"
+category = "security"
+severity = "high"
+message = "SQL built with string interpolation: SQL injection if any part comes from input"
+fix = "use ? placeholders with sqlite3_bind_*"
+cwe = "CWE-89"
+effort = 30
+
+[[rule]]
+id = "swift-js-interpolation"
+languages = ["Swift"]
+needle = "evaluateJavaScript"
+pattern = 'evaluateJavaScript\s*\(.*\\\('
+match = "raw"
+category = "security"
+severity = "medium"
+message = "JavaScript built with string interpolation: script injection if any part comes from input"
+fix = "pass values with callAsyncJavaScript(arguments:) instead"
+cwe = "CWE-94"
+effort = 20
+
+[[rule]]
+id = "swift-print"
+languages = ["Swift"]
+pattern = '^(print|debugPrint|dump|NSLog)\s*\('
+category = "smell"
+severity = "low"
+message = "Console output left in; NSLog also lands in the device log"
+fix = "use os.Logger with a privacy level"
+effort = 2
+skip_tests = true
+per_file = true
+
+[[rule]]
+id = "swift-empty-catch"
+languages = ["Swift"]
+needle = "catch"
+pattern = 'catch\s*(let\s+\w+\s*)?\{\s*\}'
+category = "smell"
+severity = "low"
+message = "Empty catch: the error disappears"
+fix = "log it, handle it, or let it propagate"
+effort = 10
+
+[[rule]]
+id = "swift-lint-disable"
+languages = ["Swift"]
+needle = "swiftlint:disable"
+pattern = 'swiftlint:disable'
+match = "raw"
+category = "debt"
+severity = "info"
+message = "SwiftLint rule switched off"
+fix = "fix the warning, or say why it doesn't apply"
+effort = 5

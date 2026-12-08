@@ -1,0 +1,213 @@
+# C support for Sift, built into sift (see scripts/bundle_extensions.py).
+# Copy it to ~/.config/sift/extensions/ or <project>/.sift/extensions/ to customize it.
+# Headers (.h) belong to the C++ extension; the memory-safety rules here cover both.
+
+[language]
+name = "C"
+extensions = [".c"]
+line_comment = "//"
+block_comment = ["/*", "*/"]
+strings = ['"', "'"]
+decisions = ["if", "for", "while", "case", "&&", "||", "?"]
+test_files = ["_test.c", "_tests.c", "/unittest/"]
+
+[language.functions]
+# A definition head: optional storage/type qualifiers, a return type, then `name(`.
+# Calls and prototypes end in `;` before any `{`, so Sift skips them.
+pattern = '^((static|inline|extern|const|unsigned|signed|volatile|register|struct|enum|union|_Noreturn)\s+)*([\w\*\s]+?[\s\*]+)?(\w+)\s*\([^;]*$'
+name_group = 4
+body = "braces"
+
+# ---- Memory safety (C and C++) ----
+
+[[rule]]
+id = "c-gets"
+languages = ["C", "C++"]
+needle = "gets"
+pattern = '(^|[^\w])gets\s*\('
+category = "security"
+severity = "critical"
+message = "gets() can't limit its input: a guaranteed buffer overflow"
+fix = "use fgets(buf, sizeof buf, stdin)"
+cwe = "CWE-242"
+effort = 15
+
+[[rule]]
+id = "c-strcpy"
+languages = ["C", "C++"]
+pattern = '(^|[^\w])(strcpy|strcat|wcscpy|wcscat|lstrcpy|StrCpy)\s*\('
+category = "security"
+severity = "high"
+message = "Unbounded string copy can overflow the destination buffer"
+fix = "use snprintf or strlcpy/strlcat with the buffer size (std::string in C++)"
+cwe = "CWE-120"
+effort = 15
+
+[[rule]]
+id = "c-sprintf"
+languages = ["C", "C++"]
+needle = "sprintf"
+pattern = '(^|[^\w])v?sprintf\s*\('
+category = "security"
+severity = "high"
+message = "sprintf doesn't know the buffer size and can overflow it"
+fix = "use snprintf(buf, sizeof buf, ...)"
+cwe = "CWE-120"
+effort = 10
+
+[[rule]]
+id = "c-scanf-string"
+languages = ["C", "C++"]
+needle = "scanf"
+pattern = '''scanf\s*\([^;]*"[^"]*%s'''
+match = "raw"
+category = "security"
+severity = "high"
+message = "scanf %s reads an unlimited string into a fixed buffer"
+fix = "give a width, e.g. %63s for a 64-byte buffer, or use fgets"
+cwe = "CWE-120"
+effort = 10
+
+[[rule]]
+id = "c-format-string"
+languages = ["C", "C++"]
+pattern = '(^|[^\w])(printf|syslog\s*\(\s*\w+\s*,|fprintf\s*\(\s*\w+\s*,|dprintf\s*\(\s*\w+\s*,)\s*\(?\s*[a-zA-Z_][\w.>\-\[\]]*\s*\)'
+category = "security"
+severity = "high"
+message = "Format string comes from a variable; a % in it reads or writes memory"
+fix = "print it with a literal format: printf(\"%s\", s)"
+cwe = "CWE-134"
+effort = 10
+
+[[rule]]
+id = "c-strncpy"
+languages = ["C", "C++"]
+needle = "strncpy"
+pattern = '(^|[^\w])strncpy\s*\('
+category = "smell"
+severity = "low"
+message = "strncpy doesn't NUL-terminate when it truncates"
+fix = "use strlcpy or snprintf, or terminate the buffer explicitly"
+cwe = "CWE-170"
+effort = 5
+
+[[rule]]
+id = "c-alloca"
+languages = ["C", "C++"]
+needle = "alloca"
+pattern = '(^|[^\w])alloca\s*\('
+category = "security"
+severity = "medium"
+message = "alloca can overflow the stack with no way to detect it"
+fix = "use malloc, or a fixed-size buffer with a checked length"
+cwe = "CWE-770"
+effort = 10
+
+# ---- Injection, crypto, files ----
+
+[[rule]]
+id = "c-system"
+languages = ["C", "C++"]
+pattern = '(^|[^\w])(system|popen|_popen|_wsystem)\s*\('
+category = "security"
+severity = "high"
+message = "Command run through the shell; injection risk if any part comes from input"
+fix = "use posix_spawn or execv with an argument array"
+cwe = "CWE-78"
+effort = 20
+skip_tests = true
+
+[[rule]]
+id = "c-exec-shell"
+languages = ["C", "C++"]
+needle = "exec"
+pattern = '''exec(l|lp|le|v|vp|ve)\s*\(\s*"(/bin/)?(sh|bash|zsh)"'''
+match = "raw"
+category = "security"
+severity = "high"
+message = "exec of a shell; injection risk if its arguments come from input"
+fix = "exec the program directly with an argument array"
+cwe = "CWE-78"
+effort = 20
+skip_tests = true
+
+[[rule]]
+id = "c-insecure-random"
+languages = ["C", "C++"]
+pattern = '(^|[^\w])(rand|random|drand48|lrand48)\s*\('
+also = ["token", "secret", "password", "salt", "nonce", "session", "otp", "key", "iv"]
+category = "security"
+severity = "medium"
+message = "rand() is predictable"
+fix = "use getrandom(), arc4random_buf() or your crypto library's RNG"
+cwe = "CWE-338"
+effort = 10
+skip_tests = true
+
+[[rule]]
+id = "c-weak-hash"
+languages = ["C", "C++"]
+pattern = '(^|[^\w])(MD5_Init|MD5\s*\(|SHA1_Init|SHA1\s*\(|EVP_md5\s*\(|EVP_sha1\s*\(|CC_MD5\s*\(|CC_SHA1\s*\()'
+category = "security"
+severity = "medium"
+message = "MD5/SHA-1 are broken for security use"
+fix = "use SHA-256, or a password hash (argon2/bcrypt/scrypt)"
+cwe = "CWE-328"
+effort = 10
+
+[[rule]]
+id = "c-tls-off"
+languages = ["C", "C++"]
+pattern = 'SSL_VERIFY_NONE|CURLOPT_SSL_VERIFYPEER\s*,\s*(0|0L|false)|CURLOPT_SSL_VERIFYHOST\s*,\s*(0|0L|false)'
+category = "security"
+severity = "high"
+message = "TLS certificate verification disabled"
+fix = "verify peers; trust a private CA explicitly if you need one"
+cwe = "CWE-295"
+effort = 10
+skip_tests = true
+
+[[rule]]
+id = "c-temp-file"
+languages = ["C", "C++"]
+pattern = '(^|[^\w])(tmpnam|tempnam|mktemp)\s*\('
+category = "security"
+severity = "medium"
+message = "Predictable temp file name: another process can create it first"
+fix = "use mkstemp()"
+cwe = "CWE-377"
+effort = 10
+
+# ---- Smells and debt ----
+
+[[rule]]
+id = "c-atoi"
+languages = ["C", "C++"]
+pattern = '(^|[^\w])(atoi|atol|atoll|atof)\s*\('
+category = "smell"
+severity = "low"
+message = "atoi and friends can't report bad input or overflow"
+fix = "use strtol/strtod and check errno and the end pointer"
+effort = 5
+
+[[rule]]
+id = "c-strtok"
+languages = ["C", "C++"]
+needle = "strtok"
+pattern = '(^|[^\w])strtok\s*\('
+category = "smell"
+severity = "low"
+message = "strtok keeps hidden global state and isn't thread-safe"
+fix = "use strtok_r (strsep, or std::string_view in C++)"
+effort = 5
+
+[[rule]]
+id = "c-suppression"
+languages = ["C", "C++", "Metal"]
+pattern = '#pragma\s+(GCC|clang)\s+diagnostic\s+ignored|NOLINT'
+match = "raw"
+category = "debt"
+severity = "info"
+message = "Compiler or linter warning suppressed"
+fix = "fix the warning, or keep the suppression narrow and say why"
+effort = 2

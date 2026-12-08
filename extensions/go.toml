@@ -1,0 +1,134 @@
+# Go support for Sift, built into sift (see scripts/bundle_extensions.py).
+# Copy it to ~/.config/sift/extensions/ or <project>/.sift/extensions/ to customize it.
+
+[language]
+name = "Go"
+extensions = [".go"]
+line_comment = "//"
+block_comment = ["/*", "*/"]
+strings = ['"', "'", "`"]
+multiline_strings = ["`"]
+raw_strings = ["`"]
+# What adds a branch to cyclomatic complexity: keywords, then operators.
+decisions = ["if", "for", "case", "select", "&&", "||"]
+test_files = ["_test.go"]
+
+[language.functions]
+# Matched against each line with comments and string contents removed, and trimmed.
+# `func (r *Recv) Name(` and `func Name[T any](`: group 2 is the name.
+pattern = '^func\s+(\([^)]*\)\s*)?(\w+)\s*[\[(]'
+name_group = 2
+body = "braces"
+
+[[rule]]
+id = "go-shell"
+languages = ["Go"]
+needle = "exec.Command"
+pattern = '''exec\.Command(Context)?\((ctx,\s*)?"(sh|bash|zsh|cmd\.exe|powershell|/bin/sh|/bin/bash)"'''
+match = "raw"
+category = "security"
+severity = "high"
+message = "Command run through a shell; injection risk if any argument comes from input"
+fix = "run the program directly with exec.Command(name, args...)"
+cwe = "CWE-78"
+effort = 20
+skip_tests = true
+
+[[rule]]
+id = "go-sql-sprintf"
+languages = ["Go"]
+needle = "Sprintf"
+pattern = '(Query|QueryRow|QueryContext|QueryRowContext|Exec|ExecContext|Prepare)\(\s*(ctx,\s*)?fmt\.Sprintf\('
+category = "security"
+severity = "high"
+message = "SQL built with fmt.Sprintf"
+fix = "use placeholders ($1 or ?) and pass the values as arguments"
+cwe = "CWE-89"
+effort = 30
+
+[[rule]]
+id = "go-tls-off"
+languages = ["Go"]
+needle = "InsecureSkipVerify"
+pattern = 'InsecureSkipVerify\s*:\s*true'
+category = "security"
+severity = "high"
+message = "TLS certificate verification disabled"
+fix = "remove InsecureSkipVerify; trust a private CA through RootCAs instead"
+cwe = "CWE-295"
+effort = 10
+skip_tests = true
+
+[[rule]]
+id = "go-weak-hash"
+languages = ["Go"]
+pattern = '(^|[^\w])(md5|sha1)\.(New|Sum)\('
+category = "security"
+severity = "medium"
+message = "MD5/SHA-1 are broken for security use"
+fix = "use crypto/sha256, or bcrypt/argon2 for passwords"
+cwe = "CWE-328"
+effort = 10
+
+[[rule]]
+id = "go-insecure-random"
+languages = ["Go"]
+needle = "rand."
+pattern = '(^|[^\w])rand\.(Int|Intn|Int63|Float64|Read|Perm)\('
+also = ["token", "secret", "password", "salt", "nonce", "session", "otp", "key"]
+exclude = 'crypto/rand'
+category = "security"
+severity = "medium"
+message = "math/rand is predictable"
+fix = "use crypto/rand for anything secret"
+cwe = "CWE-338"
+effort = 10
+skip_tests = true
+
+[[rule]]
+id = "go-unsafe"
+languages = ["Go"]
+needle = "unsafe."
+pattern = '(^|[^\w])unsafe\.(Pointer|Slice|String|StringData|SliceData|Add)\('
+category = "security"
+severity = "low"
+message = "unsafe bypasses Go's type and memory safety"
+fix = "keep it small, documented and covered by tests"
+cwe = "CWE-119"
+effort = 15
+skip_tests = true
+
+[[rule]]
+id = "go-ignored-error"
+languages = ["Go"]
+pattern = '^\s*_\s*(,\s*_\s*)?=\s*[\w.]+\('
+category = "smell"
+severity = "low"
+message = "Error discarded with _"
+fix = "handle it, or comment why it can't fail"
+effort = 5
+skip_tests = true
+
+[[rule]]
+id = "go-panic"
+languages = ["Go"]
+needle = "panic("
+pattern = '(^|[^\w.])panic\('
+category = "smell"
+severity = "low"
+message = "panic in library or service code takes the program down"
+fix = "return an error"
+effort = 5
+skip_tests = true
+
+[[rule]]
+id = "go-nolint"
+languages = ["Go"]
+needle = "nolint"
+pattern = '//\s*nolint'
+match = "raw"
+category = "debt"
+severity = "info"
+message = "Linter warning suppressed"
+fix = "fix the warning, or name the linter and say why"
+effort = 2

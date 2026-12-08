@@ -1,0 +1,85 @@
+# GitHub Actions workflows for Sift: script injection, unpinned actions, dangerous triggers
+# and permissions. Shell rules for `run:` steps live in shell.toml.
+
+[language]
+name = "GitHub Actions"
+extensions = [".github/workflows/*.yml", ".github/workflows/*.yaml", "action.yml", "action.yaml"]
+line_comment = "#"
+strings = ['"', "'"]
+decisions = []
+
+[[rule]]
+id = "gha-script-injection"
+languages = ["GitHub Actions"]
+needle = "${{"
+pattern = '\$\{\{\s*github\.(head_ref|event\.(issue\.(title|body)|pull_request\.(title|body|head\.ref|head\.label)|comment\.body|review\.body|review_comment\.body|discussion\.(title|body)|head_commit\.(message|author\.(name|email))|commits.*\.(message|author)|pages.*\.page_name|workflow_run\.(head_branch|display_title)))'
+match = "raw"
+category = "security"
+severity = "high"
+message = "Untrusted event data expanded straight into the workflow: anyone who opens an issue or PR can run commands here"
+fix = "pass it through env: (e.g. TITLE: ${{ github.event.issue.title }}) and use \"$TITLE\" in the script"
+cwe = "CWE-94"
+effort = 15
+
+[[rule]]
+id = "gha-unpinned-action"
+languages = ["GitHub Actions"]
+needle = "uses:"
+pattern = '''uses:\s*["']?[\w.-]+/[^\s"'@]+@[^\s"'#]+'''
+exclude = '''@[0-9a-f]{40}|uses:\s*["']?(actions|github)/'''
+match = "raw"
+category = "security"
+severity = "low"
+message = "Third-party action pinned to a tag or branch: whoever controls it can change what runs, with your secrets"
+fix = "pin the full commit SHA (uses: owner/action@<40-char sha> # v1.2.3)"
+cwe = "CWE-829"
+effort = 5
+
+[[rule]]
+id = "gha-pull-request-target"
+languages = ["GitHub Actions"]
+needle = "pull_request_target"
+pattern = 'pull_request_target'
+category = "security"
+severity = "medium"
+message = "pull_request_target runs with secrets and write access on pull requests from forks"
+fix = "use pull_request unless you need secrets; never check out or run the PR's code in this workflow"
+cwe = "CWE-829"
+effort = 30
+per_file = true
+
+[[rule]]
+id = "gha-write-all"
+languages = ["GitHub Actions"]
+needle = "write-all"
+pattern = 'permissions:\s*write-all'
+category = "security"
+severity = "medium"
+message = "permissions: write-all gives every step full write access to the repository"
+fix = "grant only what's needed (e.g. contents: read) at the top, and more per job"
+cwe = "CWE-250"
+effort = 10
+
+[[rule]]
+id = "gha-secrets-inherit"
+languages = ["GitHub Actions"]
+needle = "inherit"
+pattern = 'secrets:\s*inherit'
+category = "security"
+severity = "low"
+message = "secrets: inherit hands every secret to the called workflow"
+fix = "pass only the secrets it needs, by name"
+cwe = "CWE-200"
+effort = 10
+
+[[rule]]
+id = "gha-set-env"
+languages = ["GitHub Actions"]
+pattern = '::(set-env|add-path)\s'
+match = "raw"
+category = "security"
+severity = "high"
+message = "::set-env and ::add-path are disabled because log output could inject environment variables"
+fix = "append to \"$GITHUB_ENV\" or \"$GITHUB_PATH\" instead"
+cwe = "CWE-77"
+effort = 10

@@ -1,0 +1,96 @@
+# Metal Shading Language support for Sift, built into sift (see scripts/bundle_extensions.py).
+# Copy it to ~/.config/sift/extensions/ or <project>/.sift/extensions/ to customize it.
+# Shaders have no syscalls, files or network, so the rules target GPU correctness and
+# performance pitfalls rather than injection.
+
+[language]
+name = "Metal"
+extensions = [".metal"]
+line_comment = "//"
+block_comment = ["/*", "*/"]
+strings = ['"', "'"]
+decisions = ["if", "for", "while", "case", "&&", "||", "?"]
+
+[language.functions]
+# kernel/vertex/fragment entry points and plain helper functions, with attributes like
+# [[visible]] and templates. Group 4 is the name.
+pattern = '^((static|inline|constexpr|kernel|vertex|fragment|visible|stitchable|template\s*<[^>]*>|\[\[\s*\w+\s*\]\])\s+)*([\w:<>,\*&\s]+?[\s\*&]+)?((\w+::)*\w+)\s*\([^;]*$'
+name_group = 4
+body = "braces"
+
+[[rule]]
+id = "metal-large-thread-array"
+languages = ["Metal"]
+pattern = '(^|[^\w])(thread\s+)?(float|half|int|uint|short|ushort|char|uchar|bool|long|ulong)[234]?\s+\w+\s*\[\s*\d{3,}\s*\]'
+exclude = 'threadgroup|constant\s|device\s|static\s|constexpr\s'
+category = "quality"
+severity = "medium"
+message = "Large per-thread array: likely spills registers to slow device memory and lowers occupancy"
+fix = "shrink it, tile the work, or move shared data to threadgroup memory"
+effort = 30
+
+[[rule]]
+id = "metal-barrier-no-memory"
+languages = ["Metal"]
+needle = "mem_none"
+pattern = '(threadgroup|simdgroup)_barrier\s*\(\s*mem_flags::mem_none\s*\)'
+category = "smell"
+severity = "low"
+message = "Barrier with mem_none syncs execution but not memory: threadgroup writes may not be visible yet"
+fix = "use mem_flags::mem_threadgroup (or mem_device) if threads read each other's writes"
+effort = 10
+
+[[rule]]
+id = "metal-discard"
+languages = ["Metal"]
+needle = "discard_fragment"
+pattern = 'discard_fragment\s*\('
+category = "quality"
+severity = "info"
+message = "discard_fragment disables early depth testing for this shader"
+fix = "prefer alpha blending or [[early_fragment_tests]] where the logic allows"
+effort = 15
+
+[[rule]]
+id = "metal-as-type"
+languages = ["Metal"]
+needle = "as_type"
+pattern = '(^|[^\w])as_type\s*<'
+category = "smell"
+severity = "info"
+message = "as_type reinterprets bits; both types must have the same size"
+fix = "make sure the sizes match, and document the intent"
+effort = 5
+per_file = true
+
+[[rule]]
+id = "metal-debug-print"
+languages = ["Metal"]
+pattern = '(^|[^\w])(os_log_default\.log|os_log|printf)\s*[\(.]'
+category = "smell"
+severity = "low"
+message = "Shader logging left in: costs performance and needs logging enabled in the pipeline"
+fix = "remove it, or guard it with a debug-only macro"
+effort = 2
+
+[[rule]]
+id = "metal-double"
+languages = ["Metal"]
+needle = "double"
+pattern = '(^|[^\w])double[234]?\s+\w'
+category = "quality"
+severity = "high"
+message = "Metal has no double type"
+fix = "use float (or half for bandwidth-bound data)"
+effort = 10
+
+[[rule]]
+id = "metal-fast-math-off"
+languages = ["Metal"]
+needle = "precise::"
+pattern = '(^|[^\w])precise::\w+\s*\('
+category = "quality"
+severity = "info"
+message = "precise:: math is slower than the default fast-math functions"
+fix = "keep it only where the extra accuracy is needed"
+effort = 5

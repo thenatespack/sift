@@ -1,0 +1,112 @@
+# Shell scripts for Sift: sh, bash, zsh. Rules marked for Dockerfile and GitHub Actions too
+# also check RUN lines and workflow `run:` steps, which are shell.
+
+[language]
+name = "Shell"
+extensions = [".sh", ".bash", ".zsh", ".ksh"]
+line_comment = "#"
+strings = ['"', "'"]
+raw_strings = ["'"]
+decisions = ["if", "elif", "for", "while", "until", "case", "&&", "||"]
+test_files = ["_test.sh", ".bats", "/test/", "/tests/"]
+
+[language.functions]
+# `name() {`, `function name {` and `function name() {`.
+pattern = '^(function\s+[\w:.-]+(\s*\(\s*\))?|[\w:.-]+\s*\(\s*\))\s*\{?'
+name_group = 1
+body = "braces"
+
+[[rule]]
+id = "sh-curl-pipe-shell"
+languages = ["Shell", "Dockerfile", "GitHub Actions"]
+needle = "|"
+pattern = '(curl|wget)\s[^|]*\|\s*(sudo\s+)?(-\w+\s+)?(ba|z|da|k)?sh(\s|$)'
+exclude = '^\s*#'
+match = "raw"
+category = "security"
+severity = "medium"
+message = "Script downloaded and run unchecked: whoever controls the URL (or the network) runs code here"
+fix = "download it, verify a pinned checksum or signature, then run it"
+cwe = "CWE-494"
+effort = 20
+
+[[rule]]
+id = "sh-tls-off"
+languages = ["Shell", "Dockerfile", "GitHub Actions"]
+pattern = '(curl\s(.*\s)?(-k|--insecure)(\s|$))|(wget\s.*--no-check-certificate)|(git\s.*http\.sslVerify(=|\s+)false)'
+exclude = '^\s*#'
+match = "raw"
+category = "security"
+severity = "high"
+message = "TLS certificate checks switched off: anyone on the network can impersonate the server"
+fix = "fix the trust store (or pass --cacert) instead of disabling verification"
+cwe = "CWE-295"
+effort = 20
+
+[[rule]]
+id = "sh-chmod-777"
+languages = ["Shell", "Dockerfile", "GitHub Actions"]
+needle = "chmod"
+pattern = 'chmod\s+(-R\s+)?(0?777|a\+rwx)'
+exclude = '^\s*#'
+match = "raw"
+category = "security"
+severity = "medium"
+message = "World-writable permissions: any user or process can change these files"
+fix = "grant only what's needed, e.g. 755 for programs and 644 for files"
+cwe = "CWE-732"
+effort = 5
+
+[[rule]]
+id = "sh-eval"
+languages = ["Shell"]
+needle = "eval"
+pattern = '(^|[;&|(\s])eval\s'
+category = "security"
+severity = "medium"
+message = "eval runs its argument as shell code; injection if any part comes from input"
+fix = "call the command directly, using arrays for dynamic arguments"
+cwe = "CWE-95"
+effort = 20
+
+[[rule]]
+id = "sh-rm-unguarded-var"
+languages = ["Shell", "Dockerfile", "GitHub Actions"]
+needle = "rm"
+pattern = '''(^|[;&|\s])rm\s+(-\w*[rR]\w*\s+)+["']?\$\{?\w+\}?["']?/["']?\*?["']?(\s|;|&|$)'''
+exclude = '^\s*#|\$\{\w+:\?'
+match = "raw"
+category = "security"
+severity = "medium"
+message = "rm -r on \"$VAR/\" or \"$VAR/\"*: if the variable is empty or unset this becomes rm -rf / or /*"
+fix = "write ${VAR:?} so the script stops when it's empty, and use set -u"
+cwe = "CWE-1188"
+effort = 5
+
+[[rule]]
+id = "sh-predictable-temp"
+languages = ["Shell"]
+needle = "/tmp/"
+pattern = '''(>|>>|\s-o\s|\stee\s+)\s*["']?/tmp/[\w.-]+'''
+exclude = '^\s*#'
+match = "raw"
+category = "security"
+severity = "low"
+message = "Fixed name in /tmp: another user can create it first, or link it somewhere else"
+fix = "use tmp=$(mktemp) and trap 'rm -f \"$tmp\"' EXIT"
+cwe = "CWE-377"
+effort = 10
+
+[[rule]]
+id = "sh-backticks"
+languages = ["Shell"]
+needle = "`"
+pattern = '`[^`]+`'
+match = "raw"
+exclude = '''^\s*#|'[^']*`[^']*'''
+category = "smell"
+severity = "info"
+message = "Backtick command substitution: hard to nest and to read"
+fix = "use $(...)"
+effort = 2
+per_file = true

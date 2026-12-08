@@ -1,0 +1,140 @@
+# Java support for Sift, built into sift (see scripts/bundle_extensions.py).
+# Copy it to ~/.config/sift/extensions/ or <project>/.sift/extensions/ to customize it.
+
+[language]
+name = "Java"
+extensions = [".java"]
+line_comment = "//"
+block_comment = ["/*", "*/"]
+strings = ['"""', '"', "'"]
+multiline_strings = ['"""']
+decisions = ["if", "for", "while", "case", "catch", "&&", "||"]
+test_files = ["/src/test/", "Test.java", "Tests.java"]
+
+[language.functions]
+# A method or constructor head: modifiers, a return type, a name, then `(`, and no `;`
+# or `=` before it (which would be a call or a field).
+pattern = '^((public|protected|private|static|final|abstract|synchronized|native|default|strictfp)\s+)*(<[^>]+>\s+)?([\w.<>\[\],?\s]+\s+)?(\w+)\s*\([^;=]*$'
+name_group = 5
+body = "braces"
+
+[[rule]]
+id = "java-sql-concat"
+languages = ["Java"]
+pattern = '''(executeQuery|executeUpdate|execute|prepareStatement|createQuery|createNativeQuery)\(\s*"[^"]*"\s*\+'''
+match = "raw"
+category = "security"
+severity = "high"
+message = "SQL built by string concatenation"
+fix = "use a PreparedStatement with ? placeholders"
+cwe = "CWE-89"
+effort = 30
+
+[[rule]]
+id = "java-exec"
+languages = ["Java"]
+pattern = 'Runtime\.getRuntime\(\)\.exec\(|new\s+ProcessBuilder\(\s*"(sh|bash|cmd(\.exe)?)"'
+match = "raw"
+category = "security"
+severity = "high"
+message = "Shell command execution"
+fix = "pass an argument array to ProcessBuilder, never a shell string"
+cwe = "CWE-78"
+effort = 20
+skip_tests = true
+
+[[rule]]
+id = "java-deserialization"
+languages = ["Java"]
+needle = "ObjectInputStream"
+pattern = 'new\s+ObjectInputStream\('
+category = "security"
+severity = "high"
+message = "Java deserialization of untrusted data can execute code"
+fix = "use JSON, or an ObjectInputFilter allow-list"
+cwe = "CWE-502"
+effort = 30
+
+[[rule]]
+id = "java-weak-hash"
+languages = ["Java"]
+needle = "getInstance"
+pattern = '''MessageDigest\.getInstance\(\s*"(MD5|SHA-?1)"'''
+match = "raw"
+category = "security"
+severity = "medium"
+message = "MD5/SHA-1 are broken for security use"
+fix = "use SHA-256, or bcrypt/argon2 for passwords"
+cwe = "CWE-328"
+effort = 10
+
+[[rule]]
+id = "java-insecure-random"
+languages = ["Java"]
+pattern = 'new\s+Random\(|Math\.random\('
+also = ["token", "secret", "password", "salt", "nonce", "session", "otp"]
+category = "security"
+severity = "medium"
+message = "java.util.Random is predictable"
+fix = "use SecureRandom for anything secret"
+cwe = "CWE-338"
+effort = 10
+skip_tests = true
+
+[[rule]]
+id = "java-trust-all"
+languages = ["Java"]
+pattern = 'ALLOW_ALL_HOSTNAME_VERIFIER|NoopHostnameVerifier|setHostnameVerifier\(\s*\(\w*,\s*\w*\)\s*->\s*true'
+category = "security"
+severity = "high"
+message = "TLS hostname verification disabled"
+fix = "use the default HostnameVerifier"
+cwe = "CWE-295"
+effort = 10
+
+[[rule]]
+id = "java-empty-catch"
+languages = ["Java"]
+needle = "catch"
+pattern = 'catch\s*\([^)]*\)\s*\{\s*\}'
+category = "smell"
+severity = "medium"
+message = "Empty catch block swallows errors"
+fix = "handle, log or rethrow the exception"
+effort = 5
+
+[[rule]]
+id = "java-print-stack"
+languages = ["Java"]
+needle = "printStackTrace"
+pattern = '\.printStackTrace\(\s*\)'
+category = "smell"
+severity = "low"
+message = "printStackTrace writes to stderr and is easy to miss"
+fix = "log the exception with your logger"
+effort = 2
+skip_tests = true
+
+[[rule]]
+id = "java-sysout"
+languages = ["Java"]
+needle = "System."
+pattern = 'System\.(out|err)\.print'
+category = "smell"
+severity = "info"
+message = "Console output left in code"
+fix = "use a logger"
+effort = 1
+skip_tests = true
+
+[[rule]]
+id = "java-suppress"
+languages = ["Java"]
+needle = "SuppressWarnings"
+pattern = '@SuppressWarnings\('
+match = "raw"
+category = "debt"
+severity = "info"
+message = "Compiler warning suppressed"
+fix = "fix the warning, or keep the suppression narrow and say why"
+effort = 2
