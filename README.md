@@ -55,12 +55,10 @@ scans don't use git (no blame, history or `--since`).
 
 ## What it checks
 
-| Category | Checks |
-|---|---|
-| **Security** | Secrets (AWS, GitHub, Slack, Stripe, Google keys, private keys, JWTs, credentials in URLs, hard-coded passwords, `.env` values) · injection (`eval`/`exec`, shell commands, SQL built from strings) · unsafe deserialization (`pickle`, `yaml.load`) · TLS verification off · weak hashes (MD5/SHA-1) · predictable randomness for tokens · XSS sinks (`innerHTML`, `document.write`, `dangerouslySetInnerHTML`) · tokens in `localStorage` · plain-HTTP URLs · Auk FFI bindings and shell calls · Rust `unsafe` without a `// SAFETY:` comment, `transmute`, `static mut`, TLS checks off, `format!`-built SQL |
-| **Quality** | Cyclomatic complexity, function length, parameter count, file length, duplicated blocks across files |
-| **Code smells** | Deep nesting · bare/empty `except`/`catch` · mutable default args · wildcard imports · globals · `==` vs `===` · `var` · `any` · leftover `console.log`/`debugger`/`peek` · Auk `!` unwraps · Rust `unwrap()`, `panic!`, `dbg!`, `mem::forget` · mixed indentation · long lines |
-| **Tech debt** | `TODO`/`FIXME`/`HACK`/`XXX`/`BUG` notes · commented-out code · checker suppressions (`@ts-ignore`, `eslint-disable`, `# type: ignore`, `noqa`) · Rust `#[allow(..)]` · unfilled Auk `??` holes and Rust `todo!`/`unimplemented!` |
+- **Security**: Secrets (AWS, GitHub, Slack, Stripe, Google keys, private keys, JWTs, credentials in URLs, hard-coded passwords, `.env` values) · injection (`eval`/`exec`, shell commands, SQL built from strings) · unsafe deserialization (`pickle`, `yaml.load`) · TLS verification off · weak hashes (MD5/SHA-1) · predictable randomness for tokens · XSS sinks (`innerHTML`, `document.write`, `dangerouslySetInnerHTML`) · tokens in `localStorage` · plain-HTTP URLs · Auk FFI bindings and shell calls · Rust `unsafe` without a `// SAFETY:` comment, `transmute`, `static mut`, TLS checks off, `format!`-built SQL
+- **Quality**: Cyclomatic complexity, function length, parameter count, file length, duplicated blocks across files
+- **Code smells**: Deep nesting · bare/empty `except`/`catch` · mutable default args · wildcard imports · globals · `==` vs `===` · `var` · `any` · leftover `console.log`/`debugger`/`peek` · Auk `!` unwraps · Rust `unwrap()`, `panic!`, `dbg!`, `mem::forget` · mixed indentation · long lines
+- **Tech debt**: `TODO`/`FIXME`/`HACK`/`XXX`/`BUG` notes · commented-out code · checker suppressions (`@ts-ignore`, `eslint-disable`, `# type: ignore`, `noqa`) · Rust `#[allow(..)]` · unfilled Auk `??` holes and Rust `todo!`/`unimplemented!`
 
 Comments and string contents are stripped before keyword checks (Rust raw strings and lifetimes included), so `"eval("` in a string or
 a comment doesn't fire, and code examples in doc comments don't count as commented-out code. String interpolations (`"{expr}"`, `` `${expr}` ``) count as code.
@@ -276,17 +274,15 @@ extensions runs no code.
 
 ### Bundled extensions
 
-| Extension | Files | Rules |
-|---|---|---|
-| `go.toml` | `.go` | shell exec, `fmt.Sprintf` SQL, `InsecureSkipVerify`, MD5/SHA-1, `math/rand` secrets, `unsafe`, discarded errors, `panic`, `nolint` |
-| `java.toml` | `.java` | SQL concatenation, `Runtime.exec`, `ObjectInputStream`, weak hashes, `Random` secrets, hostname verification off, empty catch, `printStackTrace`, `System.out` |
-| `c.toml` | `.c` | `gets`, `strcpy`/`strcat`, `sprintf`, `scanf %s`, variable format strings, `strncpy`, `alloca`, `system`/`popen`, shell `exec`, `rand` secrets, MD5/SHA-1, TLS verify off, `tmpnam`/`mktemp`, `atoi`, `strtok`, warning suppressions. These also apply to C++ |
-| `cpp.toml` | `.cpp .cc .cxx .hpp .hh .h …` | `delete`, `new`, `shared_ptr(new …)`, `reinterpret_cast`, `const_cast`, `using namespace std`, empty catch, pointer and length pairs |
-| `swift.toml` | `.swift` | `try!`, force unwraps and casts, `fatalError`, `unsafeBitCast`, unsafe pointers, MD5/SHA-1, trusting server certificates unchecked, secrets in `UserDefaults`, interpolated SQL and JavaScript, `print`/`NSLog`, empty catch, SwiftLint suppressions |
-| `shell.toml` | `.sh .bash .zsh .ksh` | `curl … \| sh`, TLS checks off, `chmod 777`, `eval`, `rm -rf "$VAR/"*` without `${VAR:?}`, fixed `/tmp` names, backticks. The download, TLS, chmod and rm rules also check Dockerfiles and workflows |
-| `dockerfile.toml` | `Dockerfile`, `Containerfile`, `*.dockerfile` | `:latest` base images, `ADD` from URLs, secrets in `ENV`/`ARG`, `USER root`, `sudo`, package upgrades |
-| `github-actions.toml` | `.github/workflows/*.yml`, `action.yml` | script injection from `${{ github.event… }}`, third-party actions not pinned to a SHA, `pull_request_target`, `permissions: write-all`, `secrets: inherit`, `::set-env` |
-| `metal.toml` | `.metal` | large per-thread arrays (register spills), `mem_none` barriers, `discard_fragment`, `as_type`, shader logging, `double`, `precise::` math |
+- **Go** (`go.toml`; `.go`): shell exec, `fmt.Sprintf` SQL, `InsecureSkipVerify`, MD5/SHA-1, `math/rand` secrets, `unsafe`, discarded errors, `panic`, `nolint`
+- **Java** (`java.toml`; `.java`): SQL concatenation, `Runtime.exec`, `ObjectInputStream`, weak hashes, `Random` secrets, hostname verification off, empty catch, `printStackTrace`, `System.out`
+- **C** (`c.toml`; `.c`): `gets`, `strcpy`/`strcat`, `sprintf`, `scanf %s`, variable format strings, `strncpy`, `alloca`, `system`/`popen`, shell `exec`, `rand` secrets, MD5/SHA-1, TLS verify off, `tmpnam`/`mktemp`, `atoi`, `strtok`, warning suppressions. These also apply to C++
+- **C++** (`cpp.toml`; `.cpp .cc .cxx .hpp .hh .h …`): `delete`, `new`, `shared_ptr(new …)`, `reinterpret_cast`, `const_cast`, `using namespace std`, empty catch, pointer and length pairs
+- **Swift** (`swift.toml`; `.swift`): `try!`, force unwraps and casts, `fatalError`, `unsafeBitCast`, unsafe pointers, MD5/SHA-1, trusting server certificates unchecked, secrets in `UserDefaults`, interpolated SQL and JavaScript, `print`/`NSLog`, empty catch, SwiftLint suppressions
+- **Shell** (`shell.toml`; `.sh .bash .zsh .ksh`): `curl … | sh`, TLS checks off, `chmod 777`, `eval`, `rm -rf "$VAR/"*` without `${VAR:?}`, fixed `/tmp` names, backticks. The download, TLS, chmod and rm rules also check Dockerfiles and workflows
+- **Dockerfile** (`dockerfile.toml`; `Dockerfile`, `Containerfile`, `*.dockerfile`): `:latest` base images, `ADD` from URLs, secrets in `ENV`/`ARG`, `USER root`, `sudo`, package upgrades
+- **GitHub Actions** (`github-actions.toml`; `.github/workflows/*.yml`, `action.yml`): script injection from `${{ github.event… }}`, third-party actions not pinned to a SHA, `pull_request_target`, `permissions: write-all`, `secrets: inherit`, `::set-env`
+- **Metal** (`metal.toml`; `.metal`): large per-thread arrays (register spills), `mem_none` barriers, `discard_fragment`, `as_type`, shader logging, `double`, `precise::` math
 
 `.h` files are read as C++. The C rules cover both languages, so pure-C headers lose
 nothing.
