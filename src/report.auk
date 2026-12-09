@@ -277,4 +277,4 @@ fn findings_list(
   }
 }
 
-pub let VERSION = "0.5.0"
+pub let VERSION = "0.5.1"

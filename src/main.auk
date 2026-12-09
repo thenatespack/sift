@@ -6,6 +6,7 @@ let USAGE = """
 usage: sift [path] [options]
        sift init <ci|hook|config> [path] [--force]
        sift explain <rule> [path]
+       sift --version
 
 Scans a file or directory (default: .) and reports code quality, code smells,
 tech debt and security issues, with scores, grades and a fix-time estimate.
@@ -69,6 +70,7 @@ rules and limits:
   --max-params <n>         parameter limit (default 5)
   --max-file-lines <n>     file length limit (default 500)
   -h, --help               show this help
+  -V, --version            print the version
 
 Suppress findings with a `sift:ignore` comment on their line, `sift:ignore-next-line`
 on the line before, or `sift:ignore-file` anywhere in the file. Name the rules and say why:
@@ -375,6 +377,10 @@ fn ci_branch(): str uses env {
 fn main(args: [str]): int! uses fs, env, proc, time {
   if args.contains("-h") || args.contains("--help") {
     print(USAGE)
+    return 0
+  }
+  if args.contains("--version") || args.contains("-V") || args.get(1) == some("version") {
+    print("sift {report.VERSION}")
     return 0
   }
   if args.get(1) == some("init") { return init.run(args[2..args.len()], p => absolute(p)) }

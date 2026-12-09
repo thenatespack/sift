@@ -459,7 +459,7 @@ files in `extensions/` for complete examples.
 
 ## Options
 
-`sift --help` lists every option. In short:
+`sift --help` lists every option and `sift --version` prints the version. In short:
 
 - **Output:** `--html` · `--json` · `--sarif` · `--markdown` · `--agent` · `--all` · `--limit N` · `--min <sev>` · `--context N` · `--quiet` · `--brief` · `--show-secrets`
 - **New findings only:** `--since <ref>` · `--staged` · `--baseline <file>` · `--save-baseline <file>` · `--no-baseline` · `--author <name>`
