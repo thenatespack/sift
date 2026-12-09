@@ -4,8 +4,9 @@
 pub let USAGE = """
 usage: sift init <what> [path] [--force]
 
-  ci       .github/workflows/sift.yml: scans pull requests (new findings only), uploads
-           SARIF to GitHub code scanning and the HTML dashboard as a build artifact
+  ci       .github/workflows/sift.yml: scans pull requests (new findings only), comments
+           a summary on the pull request, uploads SARIF to GitHub code scanning and the
+           HTML dashboard as a build artifact
   hook     a git pre-commit hook that blocks commits adding high or critical findings
   config   .sift.toml with every setting, commented
 
@@ -25,6 +26,7 @@ on:
 permissions:
   contents: read
   security-events: write   # upload SARIF to code scanning (needs GitHub Advanced Security on private repos)
+  pull-requests: write     # post the summary as a pull request comment
 
 jobs:
   sift:
@@ -48,9 +50,30 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           if [ "$EVENT" = "pull_request" ]; then
-            sift . --since "origin/$BASE_REF" --sarif sift.sarif --html sift.html --fail-on high
+            sift . --since "origin/$BASE_REF" --sarif sift.sarif --html sift.html --markdown sift.md --fail-on high
           else
-            sift . --sarif sift.sarif --html sift.html
+            sift . --sarif sift.sarif --html sift.html --markdown sift.md
+          fi
+
+      - name: Summary
+        if: always() && hashFiles('sift.md') != ''
+        run: cat sift.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Comment on the pull request
+        # One comment per pull request, updated on every push. Pull requests from forks get a
+        # read-only token, so this step is allowed to fail there (the job summary still works).
+        if: always() && github.event_name == 'pull_request' && hashFiles('sift.md') != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
+            --jq '.[] | select(.body | startswith("<!-- sift-report -->")) | .id' | head -n 1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@sift.md >/dev/null
+          else
+            gh pr comment "$PR" --body-file sift.md
           fi
 
       - name: Upload to code scanning

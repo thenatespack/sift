@@ -49,6 +49,15 @@ struct Filters {
   scope: str,  // what the findings were narrowed to: "since origin/main", a baseline, an author
 }
 
+struct JsonSuppression {
+  file: str,
+  line: int,
+  scope: str,    // line, next-line or file
+  rules: [str],  // [] means every rule
+  reason: str,
+  hidden: int,   // findings it hid
+}
+
 struct JsonReport {
   schema: str,
   tool: str,
@@ -63,6 +72,8 @@ struct JsonReport {
   findings: [JsonFinding],
   truncated: int,
   history: [history.Entry],  // recorded scores, oldest first (.sift/history.jsonl)
+  suppressions: [JsonSuppression],  // suppression comments in the scanned files
+  rules: {str: JsonRule},  // documentation for the rules behind the findings listed
 }
 
 /// Identifies a finding within one run, to look up its stable id.
@@ -95,13 +106,13 @@ fn fnv(s: str): int {
 }
 
 /// "Problem; what to do" messages split into (title, fix).
-fn split_message(m: str): (str, str) {
+pub fn split_message(m: str): (str, str) {
   let k = m.find("; ") else { return (m, "") }
   (m[0..k], m[k + 2..m.len()])
 }
 
 /// What to do about a finding, for rules whose message doesn't already say.
-fn default_fix(rule: str): str = match rule {
+pub fn default_fix(rule: str): str = match rule {
   "secret-" + _ => "Revoke and rotate the credential, delete it from the code and git history, and load it from the environment or a secret manager"
   "js-eval" => "Parse the input instead (JSON.parse, an expression parser); never evaluate it"
   "js-new-function" => "Don't build code from strings; use a lookup table or closures"
@@ -181,20 +192,42 @@ fn context_of(
   })
 }
 
-pub fn render(
-  s: score.Summary,
+/// A rule's documentation (`sift explain`), sent along with its findings.
+pub struct RuleDoc {
+  explain: str,  // why it matters
+  bad: str,      // an example that fires
+  good: str,     // the same code fixed
+  help: str,     // all of it as Markdown
+}
+
+/// What the JSON report says about a rule.
+struct JsonRule { explain: str, bad: str, good: str }
+
+/// Everything a JSON report is built from.
+pub struct Input {
+  summary: score.Summary,
   findings: [model.Finding],
   srcs: [model.Source],
   funcs_per_file: {str: int},
-  ext_cwes: {str: str},
+  cwes: {str: str},               // CWE ids declared by extension rules
   ext_files: [str],
   blames: {str: blame.Blame},
   repo_url: str,
-  id_of: {str: str},
+  ids: {str: str},
   scope: str,
-  past: [history.Entry],
-  o: Options,
-): str {
+  history: [history.Entry],
+  suppressions: [ignores.Directive],
+  docs: {str: RuleDoc},  // by rule id
+}
+
+pub fn render(i: Input, o: Options): str {
+  let s = i.summary
+  let findings = i.findings
+  let srcs = i.srcs
+  let funcs_per_file = i.funcs_per_file
+  let ext_cwes = i.cwes
+  let blames = i.blames
+  let id_of = i.ids
   var by_path: {str: model.Source} = {}
   for src in srcs { by_path[src.path] = src }
 
@@ -275,14 +308,41 @@ pub fn render(
     version: report.VERSION,
     root: s.root,
     root_path: s.path,
-    extensions: ext_files,
-    repo_url,
-    filters: Filters { min_severity: o.min_sev.name(), limit: o.limit, context: o.context, scope },
+    extensions: i.ext_files,
+    repo_url: i.repo_url,
+    filters: Filters {
+      min_severity: o.min_sev.name(),
+      limit: o.limit,
+      context: o.context,
+      scope: i.scope,
+    },
     summary: s,
     files,
     findings: out,
     truncated: wanted.len() - kept.len(),
-    history: past,
+    history: i.history,
+    rules: {
+      var m: {str: JsonRule} = {}
+      for id in kept.map(f => f.rule).unique() {
+        match i.docs.get(id) {
+          some(d) => m[id] = JsonRule { explain: d.explain, bad: d.bad, good: d.good }
+          none => {}
+        }
+      }
+      m
+    },
+    suppressions: if o.compact {
+      []
+    } else {
+      i.suppressions.map(d => JsonSuppression {
+        file: d.file,
+        line: d.line,
+        scope: d.scope,
+        rules: d.rules,
+        reason: d.reason,
+        hidden: d.hidden,
+      })
+    },
   }
   if o.compact { json.str(r.to_value()) } else { json.pretty(r.to_value()) }
 }

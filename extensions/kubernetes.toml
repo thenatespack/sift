@@ -1,0 +1,163 @@
+# Kubernetes manifests for Sift: privileged pods, host namespaces and paths, root users,
+# sift:ignore-file -- the `bad` examples below fire on purpose (sift explain)
+# dangerous capabilities and unpinned images. YAML and JSON stay the generic Config
+# language (secrets only), so these rules target "config" and only match keys that are
+# specific to pod specs. They also apply to docker-compose files and Helm templates, where
+# the same settings mean the same thing.
+
+[[rule]]
+id = "k8s-privileged"
+languages = ["config"]
+needle = "privileged"
+pattern = '''^\s*-?\s*["']?privileged["']?\s*:\s*true'''
+match = "raw"
+category = "security"
+severity = "high"
+message = "Privileged container: it gets every capability and the host's devices"
+fix = "remove privileged: true and add only the capabilities the container needs"
+cwe = "CWE-250"
+effort = 20
+skip_tests = true
+explain = "A privileged container runs with all Linux capabilities and access to the host's devices, so escaping to the node is trivial for anyone who compromises it. Very few workloads need it; most that ask for it need one or two capabilities. CNI plugins, storage drivers and other node agents that genuinely manage the host are false positives."
+bad = '''
+securityContext:
+  privileged: true'''
+good = '''
+securityContext:
+  privileged: false
+  capabilities:
+    drop: ["ALL"]'''
+
+[[rule]]
+id = "k8s-privilege-escalation"
+languages = ["config"]
+needle = "allowPrivilegeEscalation"
+pattern = '''["']?allowPrivilegeEscalation["']?\s*:\s*true'''
+match = "raw"
+category = "security"
+severity = "medium"
+message = "allowPrivilegeEscalation: true lets processes gain more privileges than their parent (setuid, file capabilities)"
+fix = "set allowPrivilegeEscalation: false"
+cwe = "CWE-269"
+effort = 5
+skip_tests = true
+explain = "With privilege escalation allowed, a setuid binary in the image (or one an attacker drops in) can make a process root inside the container, a first step toward escaping it. Setting it to false costs nothing for nearly every application. Containers that run sudo or setuid tools on purpose are the false positives."
+bad = '''
+securityContext:
+  allowPrivilegeEscalation: true'''
+good = '''
+securityContext:
+  allowPrivilegeEscalation: false'''
+
+[[rule]]
+id = "k8s-host-namespace"
+languages = ["config"]
+needle = "host"
+pattern = '''^\s*-?\s*["']?(hostNetwork|hostPID|hostIPC)["']?\s*:\s*true'''
+match = "raw"
+category = "security"
+severity = "high"
+message = "Pod shares the node's network, process or IPC namespace"
+fix = "remove hostNetwork/hostPID/hostIPC; expose ports with a Service instead"
+cwe = "CWE-653"
+effort = 20
+skip_tests = true
+explain = "hostNetwork lets the pod see and bind every interface on the node, bypassing network policies; hostPID lets it see and signal every process on the node; hostIPC shares its shared memory. Each one removes a layer of isolation between the pod and the machine. Node-level agents (CNI, monitoring, kube-proxy) are the usual false positives."
+bad = '''
+spec:
+  hostNetwork: true'''
+good = '''
+spec:
+  hostNetwork: false'''
+
+[[rule]]
+id = "k8s-run-as-root"
+languages = ["config"]
+needle = "runAs"
+pattern = '''["']?(runAsUser["']?\s*:\s*0\s*,?\s*$|runAsNonRoot["']?\s*:\s*false)'''
+match = "raw"
+category = "security"
+severity = "medium"
+message = "Container set to run as root (runAsUser: 0 or runAsNonRoot: false)"
+fix = "run as an unprivileged user: runAsNonRoot: true and runAsUser: 10001 (any non-zero id)"
+cwe = "CWE-250"
+effort = 15
+skip_tests = true
+explain = "Root inside a container is root on the host's kernel, separated only by namespaces and capabilities, so a container escape or a mounted host path gives an attacker root on the node. Run as a non-zero user and set runAsNonRoot: true so the kubelet refuses images that would start as root. Init containers that must chown a volume are a common false positive."
+bad = '''
+securityContext:
+  runAsUser: 0'''
+good = '''
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 10001'''
+
+[[rule]]
+id = "k8s-image-unpinned"
+languages = ["config"]
+needle = "image"
+pattern = '''^\s*-?\s*["']?image["']?\s*:\s*["']?[^\s"'#@]+:latest["']?\s*,?\s*$|^\s*-?\s*image\s*:\s*["']?([\w.-]+(:\d+)?/)*[\w.-]+["']?\s*$'''
+exclude = '''\.(png|jpe?g|gif|svg|webp|ico)["']?\s*,?\s*$|^\s*#'''
+match = "raw"
+category = "smell"
+severity = "low"
+message = "Container image tagged :latest or not tagged: deploys change underneath you and can't be rolled back"
+fix = "pin a version tag, or better a digest (image: repo/app@sha256:...)"
+cwe = "CWE-1357"
+effort = 5
+skip_tests = true
+explain = "An image with no tag means :latest, which points at whatever was pushed last, so two pods of the same Deployment can run different code and a rollback redeploys the same moving target. Pin a version tag, or a digest that can't be moved. Local development manifests that always build fresh images are false positives. In JSON (\"image\": ...) only :latest is reported, since other JSON files often have an unrelated image field; a YAML file with an `image:` key holding a plain name (a blog's `image: cover`) is a false positive."
+bad = '''
+containers:
+  - name: api
+    image: acme/api:latest'''
+good = '''
+containers:
+  - name: api
+    image: acme/api:1.14.2'''
+
+[[rule]]
+id = "k8s-host-path"
+languages = ["config"]
+needle = "hostPath"
+pattern = '''^\s*-?\s*["']?hostPath["']?\s*:\s*(\{|$)'''
+match = "raw"
+category = "security"
+severity = "medium"
+message = "hostPath volume mounts the node's filesystem into the pod"
+fix = "use an emptyDir, a ConfigMap/Secret or a PersistentVolumeClaim instead"
+cwe = "CWE-668"
+effort = 20
+skip_tests = true
+explain = "A hostPath volume gives the pod direct access to a directory on the node. Mounting /, /etc, /var/run/docker.sock or the kubelet's directories is a well-known path to taking over the node, and even harmless paths tie the pod to one machine. Node agents that read logs or device files are the usual false positives; mount those read-only."
+bad = '''
+volumes:
+  - name: docker
+    hostPath:
+      path: /var/run/docker.sock'''
+good = '''
+volumes:
+  - name: cache
+    emptyDir: {}'''
+
+[[rule]]
+id = "k8s-dangerous-capabilities"
+languages = ["config"]
+pattern = '''["']?add["']?\s*:\s*\[[^\]]*["'\s,\[](ALL|SYS_ADMIN|SYS_PTRACE|SYS_MODULE|NET_ADMIN|DAC_READ_SEARCH|CAP_SYS_ADMIN)["'\s,\]]|^\s*-\s*["']?(CAP_)?(SYS_ADMIN|SYS_PTRACE|SYS_MODULE|DAC_READ_SEARCH)["']?\s*$'''
+exclude = '^\s*#'
+match = "raw"
+category = "security"
+severity = "high"
+message = "Container given a dangerous Linux capability (ALL, SYS_ADMIN, SYS_PTRACE, SYS_MODULE...)"
+fix = "drop ALL capabilities and add back only narrow ones such as NET_BIND_SERVICE"
+cwe = "CWE-250"
+effort = 15
+skip_tests = true
+explain = "SYS_ADMIN is close to full root (mount, namespaces, BPF), SYS_MODULE loads kernel modules, SYS_PTRACE reads other processes' memory and ALL grants everything, each a known container-escape route. Drop ALL and add back the one or two capabilities the program needs. In block lists only SYS_ADMIN, SYS_PTRACE, SYS_MODULE and DAC_READ_SEARCH are matched, since `- ALL` is usually under drop:; a drop: list naming those is a false positive."
+bad = '''
+capabilities:
+  add: ["SYS_ADMIN"]'''
+good = '''
+capabilities:
+  drop: ["ALL"]
+  add: ["NET_BIND_SERVICE"]'''

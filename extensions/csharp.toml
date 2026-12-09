@@ -1,0 +1,190 @@
+# C# support for Sift, built into sift (see scripts/bundle_extensions.py).
+# Copy it to ~/.config/sift/extensions/ or <project>/.sift/extensions/ to customize it.
+
+[language]
+name = "C#"
+extensions = [".cs"]
+line_comment = "//"
+block_comment = ["/*", "*/"]
+strings = ['"""', '"', "'"]
+multiline_strings = ['"""']
+decisions = ["if", "for", "foreach", "while", "case", "catch", "&&", "||", "??"]
+test_files = ["Tests.cs", "Test.cs", ".Tests/", ".Test/", "/tests/", "/test/"]
+
+[language.functions]
+# A method or constructor head: modifiers, a return type, a name, optional type
+# parameters, then `(`, and no `;` or `=` before it (a call, field or expression body).
+pattern = '^((public|protected|private|internal|static|virtual|override|abstract|sealed|async|extern|unsafe|new|partial|readonly)\s+)*([\w.<>\[\],?\s]+\s+)?(\w+)\s*(<[^>]*>)?\s*\([^;=]*$'
+name_group = 4
+body = "braces"
+
+[[rule]]
+id = "cs-sql-injection"
+languages = ["C#"]
+pattern = '''((SqlCommand|OleDbCommand|OdbcCommand|NpgsqlCommand|MySqlCommand|SqliteCommand|SQLiteCommand|OracleCommand)\s*\(|CommandText\s*=|(FromSqlRaw|ExecuteSqlRaw|ExecuteSqlRawAsync|SqlQueryRaw)\s*\()\s*((\$@?|@\$)"|"[^"]*"\s*\+|string\.Format\()'''
+match = "raw"
+exclude = '^\s*//'
+category = "security"
+severity = "high"
+message = "SQL built with string interpolation or concatenation: SQL injection if any part comes from input"
+fix = "use parameters (@name with cmd.Parameters.AddWithValue), or FromSql/FromSqlInterpolated in EF Core"
+cwe = "CWE-89"
+effort = 30
+explain = "Interpolating or concatenating values into CommandText, a SqlCommand or FromSqlRaw sends them as SQL, so a crafted value can rewrite the query. ADO.NET parameters, and EF Core's FromSql/FromSqlInterpolated (which turn interpolations into parameters), keep data out of the SQL. Interpolating a constant or an allow-listed column name is a false positive."
+bad = 'var cmd = new SqlCommand($"SELECT * FROM Users WHERE Name = \"{name}\"", conn);'
+good = '''
+var cmd = new SqlCommand("SELECT * FROM Users WHERE Name = @name", conn);
+cmd.Parameters.AddWithValue("@name", name);'''
+
+[[rule]]
+id = "cs-process-shell"
+languages = ["C#"]
+needle = "\""
+pattern = '''(Process\.Start\s*\(|FileName\s*=)\s*"(cmd(\.exe)?|/bin/(ba|z)?sh|(ba|z)?sh|powershell(\.exe)?|pwsh(\.exe)?)"'''
+match = "raw"
+exclude = '^\s*//'
+category = "security"
+severity = "high"
+message = "Command run through a shell; injection risk if any argument comes from input"
+fix = "start the program directly and pass arguments through ProcessStartInfo.ArgumentList"
+cwe = "CWE-78"
+effort = 20
+skip_tests = true
+explain = "Starting cmd.exe /c, sh -c or PowerShell with a command string means any quote, &, | or ; in an interpolated value is shell syntax, so input can run extra commands. Start the real program and add each argument to ArgumentList, which needs no quoting. A shell command built only from constants is a false positive."
+bad = 'Process.Start("cmd.exe", "/c ping " + host);'
+good = '''
+var psi = new ProcessStartInfo("ping");
+psi.ArgumentList.Add(host);
+Process.Start(psi);'''
+
+[[rule]]
+id = "cs-insecure-deserialization"
+languages = ["C#"]
+pattern = 'new\s+(BinaryFormatter|SoapFormatter|NetDataContractSerializer|LosFormatter|ObjectStateFormatter)\s*\(|TypeNameHandling\s*=\s*TypeNameHandling\.(All|Auto|Objects|Arrays)'
+category = "security"
+severity = "high"
+message = "Deserializer that trusts type names in the data: remote code execution on untrusted input"
+fix = "use System.Text.Json (or Json.NET with TypeNameHandling.None) and known types"
+cwe = "CWE-502"
+effort = 30
+explain = "BinaryFormatter, SoapFormatter, NetDataContractSerializer, LosFormatter and Json.NET with TypeNameHandling on all read type names from the payload and construct them, and published gadget chains turn that into code execution. Microsoft has deprecated BinaryFormatter for this reason. Use a serializer bound to known types. Data only your own process ever wrote is a lower-risk false positive."
+bad = 'var obj = new BinaryFormatter().Deserialize(stream);'
+good = 'var obj = JsonSerializer.Deserialize<Order>(stream);'
+
+[[rule]]
+id = "cs-weak-hash"
+languages = ["C#"]
+pattern = '(^|[^\w])(MD5|SHA1)(CryptoServiceProvider|Managed|Cng)?\.(Create|HashData)\s*\(|new\s+(MD5|SHA1)(CryptoServiceProvider|Managed|Cng)\s*\('
+category = "security"
+severity = "medium"
+message = "MD5/SHA-1 are broken for security use"
+fix = "use SHA256 (HMACSHA256 for signatures, Rfc2898DeriveBytes or a password hasher for passwords)"
+cwe = "CWE-328"
+effort = 10
+explain = "Collisions for MD5 and SHA-1 are cheap to produce, and both are much too fast for password storage. Use SHA-256 for integrity, HMAC for signing and a slow KDF (PBKDF2, ASP.NET's PasswordHasher, argon2) for passwords. Checksums for caching or a protocol that mandates MD5 are false positives."
+bad = 'var digest = MD5.Create().ComputeHash(bytes);'
+good = 'var digest = SHA256.HashData(bytes);'
+
+[[rule]]
+id = "cs-insecure-random"
+languages = ["C#"]
+pattern = 'new\s+Random\s*\(|Random\.Shared'
+also = ["token", "secret", "password", "salt", "nonce", "session", "otp", "key", "code"]
+category = "security"
+severity = "medium"
+message = "System.Random is predictable"
+fix = "use RandomNumberGenerator (GetBytes, GetInt32) for anything secret"
+cwe = "CWE-338"
+effort = 10
+skip_tests = true
+explain = "System.Random is a fast, non-cryptographic generator; its output can be reproduced from a seed or predicted from earlier values. Tokens, reset codes and keys made with it can be guessed. RandomNumberGenerator uses the OS's cryptographic source. The rule only fires when the line mentions a token, key, code or similar; random jitter or test data is a false positive."
+bad = 'var resetCode = new Random().Next(100000, 999999);'
+good = 'var resetCode = RandomNumberGenerator.GetInt32(100000, 1000000);'
+
+[[rule]]
+id = "cs-cert-validation-off"
+languages = ["C#"]
+needle = "Certificate"
+pattern = '(ServerCertificateValidationCallback|ServerCertificateCustomValidationCallback|RemoteCertificateValidationCallback)[^;]*(=>\s*true|DangerousAcceptAnyServerCertificateValidator|return\s+true)'
+category = "security"
+severity = "high"
+message = "TLS certificate validation switched off: anyone on the network can impersonate the server"
+fix = "remove the callback; trust a private CA by installing it, or check the certificate's thumbprint"
+cwe = "CWE-295"
+effort = 15
+skip_tests = true
+explain = "A certificate validation callback that always returns true (or DangerousAcceptAnyServerCertificateValidator) accepts any certificate, so a man-in-the-middle can read and change the traffic, credentials included. On ServicePointManager it does so for the whole process. Validate against a pinned thumbprint or a trusted CA instead. Code that only runs against a local dev server is the only real false positive."
+bad = 'ServicePointManager.ServerCertificateValidationCallback += (s, cert, chain, errors) => true;'
+good = 'handler.ServerCertificateCustomValidationCallback = (msg, cert, chain, errors) => errors == SslPolicyErrors.None || cert?.Thumbprint == PinnedThumbprint;'
+
+[[rule]]
+id = "cs-empty-catch"
+languages = ["C#"]
+needle = "catch"
+pattern = 'catch(\s*\([^)]*\))?\s*\{\s*\}'
+category = "smell"
+severity = "medium"
+message = "Empty catch block swallows errors"
+fix = "handle, log or rethrow the exception"
+effort = 5
+explain = "An empty catch discards the exception, so failures look like success and surface later, far from their cause. Catch the specific exception you expect and log or handle it. If ignoring it really is right, say why in a comment inside the block."
+bad = 'try { File.Delete(path); } catch { }'
+good = '''
+try { File.Delete(path); }
+catch (IOException e) { logger.LogWarning(e, "could not delete {Path}", path); }'''
+
+[[rule]]
+id = "cs-catch-all"
+languages = ["C#"]
+needle = "catch"
+pattern = 'catch\s*\(\s*(System\.)?Exception(\s+\w+)?\s*\)|catch\s*(\{|$)'
+exclude = 'throw|\{\s*\}|when\s*\('
+category = "smell"
+severity = "low"
+message = "catch (Exception) catches everything, bugs included"
+fix = "catch the specific exceptions you can handle, and rethrow with `throw;` otherwise"
+effort = 5
+skip_tests = true
+explain = "Catching Exception also catches NullReferenceException, InvalidOperationException and other bugs, then usually logs and carries on with bad state. Catch the exceptions you expect, or use an exception filter (when) and `throw;` the rest. Top-level handlers in Main, middleware or background-job loops that log and stop are false positives; the rule can't see the rest of the block, so it also fires when the body rethrows on a later line."
+bad = '''
+try { Sync(); }
+catch (Exception ex)
+{
+    logger.LogError(ex, "sync failed");
+}'''
+good = '''
+try { Sync(); }
+catch (HttpRequestException ex)
+{
+    logger.LogError(ex, "sync failed");
+}'''
+
+[[rule]]
+id = "cs-console"
+languages = ["C#"]
+needle = "Console."
+pattern = 'Console\.(Write|WriteLine|Error\.Write|Error\.WriteLine)\s*\('
+category = "smell"
+severity = "info"
+message = "Console output left in code"
+fix = "use ILogger"
+effort = 1
+skip_tests = true
+per_file = true
+explain = "Console.WriteLine in a service or library writes to stdout with no level, category or structure, and often nowhere anyone looks. ILogger can be filtered, routed and correlated. Console applications and CLI tools that print on purpose are false positives."
+bad = 'Console.WriteLine("charging " + order.Id);'
+good = 'logger.LogInformation("charging {OrderId}", order.Id);'
+
+[[rule]]
+id = "cs-suppress"
+languages = ["C#"]
+pattern = '#pragma\s+warning\s+disable|SuppressMessage\s*\('
+match = "raw"
+category = "debt"
+severity = "info"
+message = "Compiler or analyzer warning suppressed"
+fix = "fix the warning, or keep the suppression narrow and give a Justification"
+effort = 2
+explain = "#pragma warning disable and [SuppressMessage] hide a warning that someone decided not to fix. A pragma without a matching restore switches the warning off for the rest of the file. Keep them narrow, and state why, e.g. with SuppressMessage's Justification."
+bad = '#pragma warning disable CS0618'
+good = 'var client = new HttpClient(); // replaces the obsolete WebClient'

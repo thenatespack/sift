@@ -32,6 +32,9 @@ message = "Manual delete: easy to leak or double-free"
 fix = "own the object with std::unique_ptr or a container"
 effort = 10
 skip_tests = true
+explain = "A manual delete has to run exactly once on every path, including early returns and exceptions; miss one and you leak, run it twice and you corrupt the heap. std::unique_ptr and containers do it automatically. Code that implements an owning container or allocator is a false positive."
+bad = 'delete widget;'
+good = 'auto widget = std::make_unique<Widget>();'
 
 [[rule]]
 id = "cpp-naked-new"
@@ -45,6 +48,9 @@ message = "Naked new: ownership isn't clear"
 fix = "use std::make_unique / std::make_shared"
 effort = 5
 skip_tests = true
+explain = "A raw new returns a pointer that says nothing about who owns it or must delete it, which is how leaks and double frees start. std::make_unique and std::make_shared make ownership explicit and exception-safe. Placement new, and objects handed straight to a framework that takes ownership (like Qt parents), are false positives."
+bad = 'Widget *w = new Widget(42);'
+good = 'auto w = std::make_unique<Widget>(42);'
 
 [[rule]]
 id = "cpp-shared-ptr-new"
@@ -56,6 +62,9 @@ severity = "low"
 message = "shared_ptr built from new makes two allocations and can leak on exceptions"
 fix = "use std::make_shared"
 effort = 5
+explain = "shared_ptr<T>(new T) makes two allocations (object and control block), and in a larger expression the new object can leak if something throws before the shared_ptr owns it. std::make_shared does a single allocation and is exception-safe. Custom deleters, which make_shared can't take, are the false positive."
+bad = 'std::shared_ptr<Widget> w(new Widget());'
+good = 'auto w = std::make_shared<Widget>();'
 
 [[rule]]
 id = "cpp-reinterpret-cast"
@@ -69,6 +78,11 @@ fix = "prefer std::bit_cast, memcpy, or a safer design; document why it's sound"
 cwe = "CWE-843"
 effort = 15
 skip_tests = true
+explain = "reinterpret_cast tells the compiler to treat memory as a different type; reading it through the wrong type breaks strict aliasing and alignment rules, which is undefined behavior the optimizer can exploit. std::bit_cast or memcpy are the defined way to reinterpret bytes. Casts to char/std::byte, or to talk to OS APIs, are usually fine."
+bad = 'auto *hdr = reinterpret_cast<Header *>(buf);'
+good = '''
+Header hdr;
+std::memcpy(&hdr, buf, sizeof hdr);'''
 
 [[rule]]
 id = "cpp-const-cast"
@@ -81,6 +95,9 @@ message = "const_cast breaks a promise; writing through it to a const object is 
 fix = "fix the API's constness instead"
 effort = 10
 skip_tests = true
+explain = "const_cast removes a const that someone promised; writing through the result to an object that really is const is undefined behavior, and to one that isn't it still breaks the caller's assumptions. Fix the API's constness instead. Calling an old C API that takes char* but doesn't write is the common false positive."
+bad = 'auto *s = const_cast<char *>(name.c_str());'
+good = 'std::string copy = name;'
 
 [[rule]]
 id = "cpp-using-namespace-std"
@@ -92,6 +109,9 @@ severity = "low"
 message = "using namespace std pulls every std name in (and into every includer, in a header)"
 fix = "qualify names, or use individual using-declarations in .cpp files"
 effort = 5
+explain = "using namespace std brings hundreds of names into scope, which causes ambiguous calls and silent overload changes as the standard library grows; in a header it does this to every file that includes it. Qualify names or use individual using-declarations. A small .cpp file or test is low risk."
+bad = 'using namespace std;'
+good = 'using std::string;'
 
 [[rule]]
 id = "cpp-empty-catch"
@@ -103,6 +123,9 @@ severity = "medium"
 message = "Empty catch block swallows errors"
 fix = "handle, log or rethrow"
 effort = 5
+explain = "An empty catch discards the exception, so failures look like success and surface later, far from their cause. Catch what you expect and log, handle or rethrow it. If ignoring it really is right (in a destructor, say), comment why inside the block."
+bad = 'try { save(); } catch (const std::exception &) { }'
+good = 'try { save(); } catch (const std::exception &e) { log_error(e.what()); }'
 
 [[rule]]
 id = "cpp-c-array-param"
@@ -113,3 +136,6 @@ severity = "info"
 message = "Pointer-and-length pair"
 fix = "pass std::span (or std::string_view) so the size travels with the data"
 effort = 10
+explain = "A pointer plus a separate length is easy to get out of sync, and the callee can't check it. std::span (C++20) or std::string_view carry the size with the data and work with arrays, vectors and strings alike. C-compatible APIs and code limited to older standards are false positives."
+bad = 'void hash(const char *data, size_t len);'
+good = 'void hash(std::span<const char> data);'

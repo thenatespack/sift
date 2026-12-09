@@ -350,21 +350,3 @@ pub fn duplicates(srcs: [model.Source], window: int): [model.Finding] {
   }
   out
 }
-
-/// Drops findings on lines marked `sift:ignore` (or the line after a `sift:ignore-next-line`).
-pub fn suppress(findings: [model.Finding], srcs: [model.Source]): [model.Finding] {
-  var ignored: {str: bool} = {}
-  for s in srcs {
-    for i in 0..s.lines.len() {
-      let l = s.lines[i]
-      if l.contains("sift:ignore-next-line") {
-        ignored["{s.path}:{i + 2}"] = true
-      } else if l.contains("sift:ignore-file") {
-        ignored["{s.path}:*"] = true
-      } else if l.contains("sift:ignore") {
-        ignored["{s.path}:{i + 1}"] = true
-      }
-    }
-  }
-  findings.filter(f => !ignored.contains("{f.file}:{f.line}") && !ignored.contains("{f.file}:*"))
-}

@@ -33,6 +33,7 @@ pub struct Report {
   sources: [model.Source],    // the files read
   functions: {str: int},      // functions found per file
   registry: ext.Registry,     // languages and rules used
+  suppressions: [ignores.Directive],  // suppression comments and what they hid
 }
 
 /// The settings in the project's .sift.toml (DEFAULTS when there is none), to pass to scan.
@@ -59,13 +60,16 @@ pub fn scan(path: str, o: Options): Report! uses fs, env, proc {
     ignore: o.ignore,
     disable: o.disable,
     severity: o.severity,
-  })
+    require_reason: false,
+    cache: false,
+  }, {})
   Report {
     summary: score.summarize(scan.project_name(abs), abs, an.srcs, an.findings, an.nfuncs),
     findings: report.ordered(an.findings),
     sources: an.srcs,
     functions: an.funcs_per_file,
     registry: reg,
+    suppressions: an.suppressions,
   }
 }
 
@@ -80,23 +84,29 @@ pub fn check(name: str, text: str): [model.Finding] {
       ignore: [],
       disable: [],
       severity: {},
-    }).findings,
+      require_reason: false,
+      cache: false,
+    }, {}).findings,
   )
 }
 
 /// The report as JSON (schema "sift-report/1", as `sift --json` writes it).
 pub fn json(r: Report): str = export.render(
-  r.summary,
-  r.findings,
-  r.sources,
-  r.functions,
-  ext.cwes(r.registry),
-  r.registry.files,
-  {},
-  "",
-  export.ids(r.findings, {}),
-  "",
-  [],
+  export.Input {
+    summary: r.summary,
+    findings: r.findings,
+    srcs: r.sources,
+    funcs_per_file: r.functions,
+    cwes: ext.cwes(r.registry),
+    ext_files: r.registry.files,
+    blames: {},
+    repo_url: "",
+    ids: export.ids(r.findings, {}),
+    scope: "",
+    history: [],
+    suppressions: r.suppressions,
+    docs: explain.docs_for(r.findings, r.registry),
+  },
   export.Options {
     context: 2,
     limit: 0,
@@ -114,6 +124,11 @@ pub fn sarif(r: Report): str = sarif.render(sarif.Input {
   cwes: ext.cwes(r.registry),
   paths: {},
   blames: {},
+  help: {
+    var m: {str: str} = {}
+    for k, d in explain.docs_for(r.findings, r.registry) { m[k] = d.help }
+    m
+  },
 })
 
 test "check finds problems in text" {
@@ -129,4 +144,16 @@ test "check finds problems in text" {
 test "check uses the built-in extensions" {
   assert check("Dockerfile", "FROM node:latest\n").any(f => f.rule == "docker-latest-tag")
   assert check("main.go", "package main\nimport \"crypto/md5\"\nvar h = md5.New()\n").len() > 0
+}
+
+test "check uses the bundled Ruby, PHP, C#, Kotlin, Terraform and Kubernetes rules" {
+  let has = (path: str, text: str, rule: str) => check(path, text).any(f => f.rule == rule)
+  assert has("x.rb", "data = Marshal.load(blob)\n", "ruby-marshal-load")
+  assert has("x.php", "<?php\n$cart = unserialize($_COOKIE['cart']);\n", "php-unserialize")
+  assert has("x.cs", "var o = new BinaryFormatter().Deserialize(s);\n", "cs-insecure-deserialization")
+  assert has("x.kt", "val name = user!!.name\n", "kt-not-null-assertion")
+  assert has("main.tf", "  publicly_accessible = true\n", "tf-publicly-accessible")
+  assert has("pod.yaml", "spec:\n  hostNetwork: true\n", "k8s-host-namespace")
+  // Kubernetes rules only match pod-spec keys, so other YAML stays quiet.
+  assert !has("site.yml", "title: Blog\nimage: logo.png\n", "k8s-image-unpinned")
 }

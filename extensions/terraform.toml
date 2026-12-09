@@ -1,0 +1,244 @@
+# Terraform (HCL) for Sift: network exposure, public storage, encryption and logging
+# sift:ignore-file -- the `bad` examples below fire on purpose (sift explain)
+# switched off, hard-coded credentials, wildcard IAM and unpinned modules.
+# Rules see one line at a time, so they match the attribute, not the block around it:
+# a value set in a variable or a dynamic block isn't seen. Secret detection (the built-in
+# secret-* rules) applies to .tf files as to every file.
+
+[language]
+name = "Terraform"
+extensions = [".tf", ".tfvars"]
+line_comment = "#"
+block_comment = ["/*", "*/"]
+strings = ['"']
+decisions = []
+
+[[rule]]
+id = "tf-open-ingress"
+languages = ["Terraform"]
+pattern = '''source_ranges\s*=\s*\[[^\]]*"(0\.0\.0\.0/0|::/0)"|source_address_prefix(es)?\s*=\s*\[?\s*"(\*|0\.0\.0\.0/0|Internet|::/0)"|(^|[^\w])ingress[^\w].*"(0\.0\.0\.0/0|::/0)"'''
+exclude = '^\s*(#|//)'
+match = "raw"
+category = "security"
+severity = "high"
+message = "Inbound traffic allowed from the whole internet (0.0.0.0/0)"
+fix = "restrict the source to the addresses that need access, or put the service behind a load balancer or VPN"
+cwe = "CWE-284"
+effort = 15
+explain = "A firewall or security-group rule with a source of 0.0.0.0/0 (or ::/0, or * in Azure) lets anyone on the internet reach the port, and SSH, RDP and database ports are scanned constantly. This rule fires on GCP source_ranges, Azure source_address_prefix and single-line ingress blocks; see tf-open-cidr for AWS cidr_blocks. Public web ports (80/443) on a load balancer are the usual false positive."
+bad = '''
+resource "google_compute_firewall" "ssh" {
+  source_ranges = ["0.0.0.0/0"]
+}'''
+good = '''
+resource "google_compute_firewall" "ssh" {
+  source_ranges = ["10.20.0.0/16"]
+}'''
+
+[[rule]]
+id = "tf-open-cidr"
+languages = ["Terraform"]
+needle = "/0"
+pattern = '''(cidr_blocks|ipv6_cidr_blocks|cidr_ipv4|cidr_ipv6|cidr_block)\s*=\s*\[?\s*"(0\.0\.0\.0/0|::/0)"'''
+exclude = '^\s*(#|//)'
+match = "raw"
+category = "security"
+severity = "low"
+message = "Rule open to the whole internet (0.0.0.0/0): fine for egress, a risk for ingress"
+fix = "if this is an ingress rule, limit cidr_blocks to the networks that need access"
+cwe = "CWE-284"
+effort = 10
+explain = "AWS security-group rules (cidr_blocks, cidr_ipv4) with 0.0.0.0/0 open the port to everyone when they are ingress rules. Sift matches one line at a time and can't tell an ingress block from an egress one, so this is reported at low severity: an egress rule to 0.0.0.0/0 is normal and a false positive (suppress it with an ignore comment on that line). Public web ports on a load balancer are also fine."
+bad = '''
+ingress {
+  from_port   = 22
+  to_port     = 22
+  protocol    = "tcp"
+  cidr_blocks = ["0.0.0.0/0"]
+}'''
+good = '''
+ingress {
+  from_port   = 22
+  to_port     = 22
+  protocol    = "tcp"
+  cidr_blocks = [var.office_cidr]
+}'''
+
+[[rule]]
+id = "tf-public-storage"
+languages = ["Terraform"]
+pattern = '''acl\s*=\s*"(public-read|public-read-write|authenticated-read)"|(block_public_acls|block_public_policy|ignore_public_acls|restrict_public_buckets)\s*=\s*false|"(allUsers|allAuthenticatedUsers)"'''
+exclude = '^\s*(#|//)'
+match = "raw"
+category = "security"
+severity = "high"
+message = "Storage bucket made public, or public-access protection turned off"
+fix = "keep buckets private (acl = \"private\", all public access blocks true) and serve public files through a CDN"
+cwe = "CWE-732"
+effort = 15
+explain = "A public-read ACL, a public access block set to false, or a GCS binding to allUsers lets anyone on the internet list or download the bucket. Leaked buckets are one of the most common causes of data breaches. Serve public assets through CloudFront or Cloud CDN with an origin access identity instead. A bucket that hosts a public website on purpose is a false positive."
+bad = '''
+resource "aws_s3_bucket_acl" "reports" {
+  acl = "public-read"
+}'''
+good = '''
+resource "aws_s3_bucket_acl" "reports" {
+  acl = "private"
+}'''
+
+[[rule]]
+id = "tf-encryption-off"
+languages = ["Terraform"]
+needle = "false"
+pattern = '^\s*(encrypted|storage_encrypted|encrypt_at_rest|enable_encryption|encryption_enabled|kms_encryption_enabled|at_rest_encryption_enabled|transit_encryption_enabled|encryption_at_rest_enabled|enable_https_traffic_only|https_only|enforce_https)\s*=\s*false'
+category = "security"
+severity = "high"
+message = "Encryption switched off"
+fix = "set it to true (with a customer-managed KMS key where you need to control access)"
+cwe = "CWE-311"
+effort = 10
+explain = "Volumes, databases, caches and queues with encryption off store (or transmit) data in the clear, readable by anyone who gets a snapshot, a backup or network access. Encryption at rest is nearly free on every major cloud. A disposable dev resource holding no real data is the only false positive."
+bad = '''
+resource "aws_db_instance" "main" {
+  storage_encrypted = false
+}'''
+good = '''
+resource "aws_db_instance" "main" {
+  storage_encrypted = true
+}'''
+
+[[rule]]
+id = "tf-publicly-accessible"
+languages = ["Terraform"]
+needle = "publicly_accessible"
+pattern = '^\s*publicly_accessible\s*=\s*true'
+category = "security"
+severity = "high"
+message = "Database given a public endpoint"
+fix = "set publicly_accessible = false and reach it from inside the VPC (or through a bastion or VPN)"
+cwe = "CWE-668"
+effort = 15
+explain = "publicly_accessible = true gives an RDS, Redshift or DMS instance a public IP, so its only protection is the security group and the password, and database ports are scanned constantly. Keep databases in private subnets and connect through the VPC. There's rarely a good reason for a public database; a short-lived demo is the usual exception."
+bad = '''
+resource "aws_db_instance" "main" {
+  publicly_accessible = true
+}'''
+good = '''
+resource "aws_db_instance" "main" {
+  publicly_accessible = false
+}'''
+
+[[rule]]
+id = "tf-hardcoded-credentials"
+languages = ["Terraform"]
+pattern = '''^\s*[a-z0-9_]*(access_key|secret_key|password|passwd|client_secret|secret|token|api_?key|private_key)[a-z0-9_]*\s*=\s*"[^"$]{4,}"'''
+exclude = '(_name|_arn|_id|_ids|_length|_ttl|_version|_path|_type|_count|_file|_enabled|_policy|_header|_url|_uri|_endpoint|_rotation_days)\s*=|changeme|change_me|example|placeholder|xxxx'
+match = "lower"
+category = "security"
+severity = "high"
+message = "Credential written into the Terraform code (it also ends up in the state file)"
+fix = "pass it in through a variable marked sensitive, an environment variable, or a secret manager data source"
+cwe = "CWE-798"
+effort = 30
+explain = "Access keys in a provider block, or database passwords in a resource, are visible to everyone with the repository and stay in its history after removal. Provider credentials belong in environment variables or a profile; resource passwords in a secret manager (or generated with random_password and stored there). Attributes that name or point at a secret (secret_name, token_ttl, kms key ids) are skipped; a .tfvars file that is never committed, or an obvious placeholder, is a false positive. The built-in secret-* rules and the entropy check also run on .tf files."
+bad = '''
+provider "aws" {
+  region     = "eu-west-1"
+  access_key = "deployer-prod"
+  secret_key = "hunter2-but-longer"
+}'''
+good = '''
+provider "aws" {
+  region = var.region
+}'''
+
+[[rule]]
+id = "tf-iam-wildcard-action"
+languages = ["Terraform"]
+needle = "*"
+pattern = '''["']?(actions?|Action|NotAction)["']?\s*[:=]\s*\[?\s*"(\*|[\w-]+:\*)"'''
+exclude = '^\s*(#|//)'
+match = "raw"
+category = "security"
+severity = "high"
+message = "IAM policy allows every action (\"*\" or \"service:*\")"
+fix = "list the specific actions the role needs"
+cwe = "CWE-269"
+effort = 20
+explain = "A policy with Action \"*\" (or \"s3:*\") grants everything the service can do, including deleting data and changing permissions, so a leaked key or a compromised workload gets far more than it needs. List the actions the code actually calls; IAM Access Analyzer can generate the list from CloudTrail. Break-glass admin roles are deliberate false positives."
+bad = '''
+statement {
+  actions   = ["*"]
+  resources = [aws_s3_bucket.reports.arn]
+}'''
+good = '''
+statement {
+  actions   = ["s3:GetObject", "s3:PutObject"]
+  resources = ["${aws_s3_bucket.reports.arn}/*"]
+}'''
+
+[[rule]]
+id = "tf-iam-wildcard-resource"
+languages = ["Terraform"]
+needle = "*"
+pattern = '''["']?(resources?|Resource)["']?\s*[:=]\s*\[?\s*"\*"'''
+exclude = '^\s*(#|//)'
+match = "raw"
+category = "security"
+severity = "low"
+message = "IAM policy applies to every resource (\"*\")"
+fix = "scope it to the ARNs the role uses"
+cwe = "CWE-732"
+effort = 15
+explain = "Resource \"*\" applies the policy's actions to every resource of that type in the account, so a role meant for one bucket or table can touch them all. Scope it to the ARNs involved. Some actions (List*, Describe*, sts:GetCallerIdentity) only accept \"*\", so those statements are false positives."
+bad = '''
+statement {
+  actions   = ["s3:GetObject"]
+  resources = ["*"]
+}'''
+good = '''
+statement {
+  actions   = ["s3:GetObject"]
+  resources = ["${aws_s3_bucket.reports.arn}/*"]
+}'''
+
+[[rule]]
+id = "tf-logging-off"
+languages = ["Terraform"]
+needle = "false"
+pattern = '^\s*(\w+_)?(logging|logs?|audit_logs?|log_file_validation|flow_logs?)(_\w+)?\s*=\s*false'
+match = "lower"
+exclude = '^\s*(#|//)'
+category = "security"
+severity = "medium"
+message = "Logging switched off: there's no record to investigate an incident with"
+fix = "enable it (access logs, audit logs, flow logs, log file validation)"
+cwe = "CWE-778"
+effort = 10
+explain = "Access logs, audit logs, VPC flow logs and CloudTrail log file validation are how you find out what happened after a breach, and many compliance frameworks require them. Turning them off saves little. Short-lived dev resources, or high-volume logs that are deliberately sampled elsewhere, are false positives."
+bad = '''
+resource "aws_cloudtrail" "main" {
+  enable_logging = false
+}'''
+good = '''
+resource "aws_cloudtrail" "main" {
+  enable_logging             = true
+  enable_log_file_validation = true
+}'''
+
+[[rule]]
+id = "tf-module-unpinned"
+languages = ["Terraform"]
+needle = "source"
+pattern = '''^\s*source\s*=\s*"(git::|git@|github\.com/|bitbucket\.org/|https://[^"]*\.git)[^"]*"'''
+exclude = 'ref='
+match = "raw"
+category = "security"
+severity = "medium"
+message = "Module source from git with no ?ref=: every init can pull different code"
+fix = "pin a tag or, better, a commit: source = \"git::https://...?ref=<sha>\""
+cwe = "CWE-829"
+effort = 5
+explain = "A git module source without ?ref= follows the default branch, so whoever can push there changes what your next terraform apply runs, with your cloud credentials. Pin a tag, or a commit SHA so it can't be moved. Registry modules are pinned with a version argument instead and aren't flagged; a ref that names a branch (?ref=main) passes this check but is just as unpinned."
+bad = 'source = "git::https://github.com/acme/terraform-vpc.git"'
+good = 'source = "git::https://github.com/acme/terraform-vpc.git?ref=3f9e3c0a1b2c3d4e5f60718293a4b5c6d7e8f901"'

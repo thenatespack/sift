@@ -15,6 +15,8 @@ pub struct Config {
   history: bool,  // record every run's scores in .sift/history.jsonl
   blame: bool,
   churn_months: int,  // how far back change hotspots look (0: off)
+  require_reason: bool,  // suppression comments must say why after `--`
+  cache: bool,           // reuse unchanged files' results from .sift/cache
 }
 
 pub let DEFAULT = Config {
@@ -30,6 +32,8 @@ pub let DEFAULT = Config {
   history: false,
   blame: true,
   churn_months: 12,
+  require_reason: false,
+  cache: true,
 }
 
 pub let NAME = ".sift.toml"
@@ -70,6 +74,8 @@ pub fn parse(text: str, file: str): Config! {
       "history",
       "blame",
       "churn_months",
+      "require_reason",
+      "cache",
     ],
     "the file",
   )?
@@ -120,6 +126,8 @@ pub fn parse(text: str, file: str): Config! {
     history: ext.get_bool(top, "history", false)?,
     blame: ext.get_bool(top, "blame", true)?,
     churn_months: ext.get_int(top, "churn_months", 12)?,
+    require_reason: ext.get_bool(top, "require_reason", false)?,
+    cache: ext.get_bool(top, "cache", true)?,
   }
 }
 
@@ -174,6 +182,12 @@ blame = true
 
 # Months of git history for change hotspots (0: off).
 churn_months = 12
+
+# Require every sift:ignore comment to give a reason after `--`.
+require_reason = false
+
+# Reuse unchanged files' results from .sift/cache (it keeps itself out of git).
+cache = true
 
 [limits]
 complexity = 10        # cyclomatic complexity per function

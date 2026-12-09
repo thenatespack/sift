@@ -1,0 +1,289 @@
+# Ruby support for Sift, built into sift (see scripts/bundle_extensions.py).
+# Copy it to ~/.config/sift/extensions/ or <project>/.sift/extensions/ to customize it.
+# Sift doesn't parse `#{...}` interpolation in Ruby strings, so the injection rules match
+# the raw line.
+
+[language]
+name = "Ruby"
+extensions = [".rb", ".rake", ".gemspec", "Rakefile", "Gemfile"]
+line_comment = "#"
+block_comment = ["=begin", "=end"]
+strings = ['"', "'", "`"]
+decisions = ["if", "elsif", "unless", "while", "until", "for", "when", "rescue", "&&", "||", "and", "or"]
+test_files = ["_spec.rb", "_test.rb", "/spec/", "/test/"]
+
+[language.functions]
+# `def name`, `def self.name`, `def name?` and `def name=(v)`. Ruby closes blocks with `end`
+# at the def's indentation, so the body is found by indentation.
+pattern = '^((private|protected|public|module_function)\s+)?def\s+(self\.)?([\w]+[?!=]?)'
+name_group = 4
+body = "indent"
+
+# ---- Injection ----
+
+[[rule]]
+id = "ruby-eval"
+languages = ["Ruby"]
+needle = "eval"
+pattern = '(^|[^\w])(eval|instance_eval|class_eval|module_eval)(\s*\(|\s+[^\s{])'
+exclude = '_eval\s*(\(\s*&|do(\s|\||$))'
+category = "security"
+severity = "high"
+message = "eval of a string runs it as Ruby code; code injection if any part comes from input"
+fix = "call the method directly, or dispatch through an allow-listed hash of lambdas"
+cwe = "CWE-95"
+effort = 20
+skip_tests = true
+explain = "eval, instance_eval, class_eval and module_eval with a string argument compile and run that string as Ruby, with the full power of the process. If any part of it comes from params, a file or the network, an attacker can run arbitrary code. The block forms (instance_eval { ... }, class_eval do ... end) are not flagged, since they evaluate code you wrote; a string built only from constants is a false positive, but still hard to read and to grep."
+bad = 'eval("@#{params[:field]} = value")'
+good = 'instance_variable_set(:"@#{ALLOWED.fetch(params[:field])}", value)'
+
+[[rule]]
+id = "ruby-send-input"
+languages = ["Ruby"]
+needle = "send"
+pattern = '\.(send|public_send|__send__)\s*\(?\s*(params|request\.|cookies)'
+category = "security"
+severity = "high"
+message = "Method name taken from the request: callers can invoke any method, including private ones"
+fix = "map the input to an allow-list of method names first"
+cwe = "CWE-470"
+effort = 15
+skip_tests = true
+explain = "send (and __send__) call any method by name, private ones included, and public_send any public one. With a name taken from params, a user can call destroy, update_columns, instance_variable_set or anything else the object responds to. Check the name against a fixed list before sending; a value that's already validated on the line above is a false positive."
+bad = 'user.send(params[:action_name])'
+good = '''
+action = ALLOWED_ACTIONS.fetch(params[:action_name])
+user.public_send(action)'''
+
+[[rule]]
+id = "ruby-shell-interpolation"
+languages = ["Ruby"]
+needle = "#{"
+pattern = '''((^|[^\w.])(system|exec|spawn|IO\.popen|Open3\.(popen2e?|popen3|capture2e?|capture3|pipeline\w*))\s*\(?\s*"([^"\\]|\\.)*#\{)|(`[^`]*#\{)|(%x[(\[{|!][^)\]}|!]*#\{)'''
+exclude = '^\s*#|shellescape|Shellwords'
+match = "raw"
+category = "security"
+severity = "high"
+message = "Shell command built with string interpolation: command injection if any part comes from input"
+fix = "pass the program and its arguments separately, e.g. system(\"convert\", src, dst), or Open3.capture2(\"git\", \"log\", ref)"
+cwe = "CWE-78"
+effort = 20
+skip_tests = true
+explain = "A single string passed to system, exec, spawn, IO.popen, Open3, backticks or %x() is run by /bin/sh, so quotes, semicolons and $(...) inside an interpolated value become shell syntax. Passing the program and each argument separately skips the shell entirely. Interpolating only constants or values passed through Shellwords.escape (or .shellescape) is a false positive."
+bad = 'system("convert #{params[:file]} out.png")'
+good = 'system("convert", params[:file], "out.png")'
+
+[[rule]]
+id = "ruby-sql-interpolation"
+languages = ["Ruby"]
+pattern = '''(^|[.\s])(where|not|find_by_sql|count_by_sql|execute|exec_query|exec_update|exec_delete|select_all|select_one|select_value|select_values|select_rows|order|reorder|having|joins|update_all|delete_all|pluck|from|lock)\s*\(?\s*("([^"\\]|\\.)*#\{|"[^"]*"\s*\+|'[^']*'\s*\+)'''
+exclude = '^\s*#'
+match = "raw"
+category = "security"
+severity = "high"
+message = "SQL built with string interpolation or concatenation: SQL injection if any part comes from input"
+fix = "use placeholders, where(\"name = ?\", name), or a hash, where(name: name)"
+cwe = "CWE-89"
+effort = 30
+explain = "Active Record passes the string you give where, order, find_by_sql, execute and friends to the database as SQL. Interpolating params into it lets a user rewrite the query: read other rows, skip a WHERE, or worse. Use ? or :named placeholders, or the hash form, which quote values for you. Interpolating a constant or an allow-listed column name is a false positive."
+bad = "User.where(\"email = '#{params[:email]}'\")"
+good = 'User.where(email: params[:email])'
+
+# ---- Deserialization, crypto, TLS ----
+
+[[rule]]
+id = "ruby-marshal-load"
+languages = ["Ruby"]
+needle = "Marshal."
+pattern = 'Marshal\.(load|restore)\s*[\(\s]'
+category = "security"
+severity = "high"
+message = "Marshal.load on untrusted data can instantiate any class and run code"
+fix = "store JSON (JSON.parse) instead; only Marshal.load data this process wrote itself"
+cwe = "CWE-502"
+effort = 30
+skip_tests = true
+explain = "Marshal can rebuild objects of any class loaded in the process, and known gadget chains turn that into remote code execution. Data from a cookie, request, queue or shared cache can be forged. Loading a file your own process wrote, where no one else can modify it, is a false positive."
+bad = 'session = Marshal.load(Base64.decode64(cookies[:state]))'
+good = 'session = JSON.parse(Base64.decode64(cookies[:state]))'
+
+[[rule]]
+id = "ruby-yaml-load"
+languages = ["Ruby"]
+needle = "load"
+pattern = '(YAML|Psych)\.(load|unsafe_load|unsafe_load_file)\s*[\(\s]'
+exclude = 'permitted_classes|safe_load'
+category = "security"
+severity = "medium"
+message = "YAML.load can build arbitrary Ruby objects (before Psych 4) and unsafe_load always can"
+fix = "use YAML.safe_load (with permitted_classes: if you need dates or symbols)"
+cwe = "CWE-502"
+effort = 10
+skip_tests = true
+explain = "Before Psych 4 (Ruby 3.1), YAML.load instantiated any class named in the document, which has led to remote code execution in Rails apps; unsafe_load still does. safe_load only builds plain data. On Ruby 3.1+ plain YAML.load is already safe, and loading your own config files is low risk, so treat those as false positives."
+bad = 'data = YAML.load(request.body.read)'
+good = 'data = YAML.safe_load(request.body.read, permitted_classes: [Date])'
+
+[[rule]]
+id = "ruby-tls-off"
+languages = ["Ruby"]
+pattern = 'VERIFY_NONE|verify_ssl:\s*false|ssl_verify_mode:\s*:none|verify:\s*false'
+category = "security"
+severity = "high"
+message = "TLS certificate verification disabled: anyone on the network can impersonate the server"
+fix = "keep VERIFY_PEER; trust a private CA with ca_file or cert_store instead"
+cwe = "CWE-295"
+effort = 10
+skip_tests = true
+explain = "With OpenSSL::SSL::VERIFY_NONE (or verify_ssl: false in HTTP clients) any certificate is accepted, so a man-in-the-middle can read and change the traffic, credentials included. Self-signed internal services should be trusted explicitly with ca_file or a cert store. Local development against a throwaway server is the only real false positive."
+bad = 'http.verify_mode = OpenSSL::SSL::VERIFY_NONE'
+good = '''
+http.verify_mode = OpenSSL::SSL::VERIFY_PEER
+http.ca_file = "/etc/ssl/internal-ca.pem"'''
+
+[[rule]]
+id = "ruby-weak-hash"
+languages = ["Ruby"]
+pattern = '''Digest::(MD5|SHA1)|OpenSSL::Digest::(MD5|SHA1)|OpenSSL::Digest\.new\(\s*["'](md5|sha1|MD5|SHA1)'''
+match = "raw"
+exclude = '^\s*#'
+category = "security"
+severity = "medium"
+message = "MD5/SHA-1 are broken for security use"
+fix = "use Digest::SHA256 (OpenSSL::HMAC for signatures, bcrypt or argon2 for passwords)"
+cwe = "CWE-328"
+effort = 10
+explain = "MD5 and SHA-1 collisions can be produced cheaply, and both are far too fast for password hashing. Use SHA-256 for integrity, HMAC for signing and bcrypt/argon2 for passwords. Checksums for caching or deduplication, or interop with a protocol that requires MD5, are false positives."
+bad = 'token_digest = Digest::MD5.hexdigest(token)'
+good = 'token_digest = Digest::SHA256.hexdigest(token)'
+
+[[rule]]
+id = "ruby-insecure-random"
+languages = ["Ruby"]
+pattern = '(^|[^\w:.])(Kernel\.)?rand\s*[\(\s]|(^|[^\w:])Random\.(rand|new|bytes)'
+also = ["token", "secret", "password", "salt", "nonce", "session", "otp", "key", "code"]
+category = "security"
+severity = "medium"
+message = "rand and Random are predictable"
+fix = "use SecureRandom (SecureRandom.hex, .urlsafe_base64, .random_number)"
+cwe = "CWE-338"
+effort = 10
+skip_tests = true
+explain = "Kernel#rand and Random use a Mersenne Twister, whose output can be predicted after observing a few values, so tokens, reset codes and session ids made with it can be guessed. SecureRandom reads the OS's cryptographic generator. The rule only fires when the line mentions a token, key, code or similar; random numbers for games, sampling or jitter are false positives."
+bad = 'reset_token = rand(36**20).to_s(36)'
+good = 'reset_token = SecureRandom.urlsafe_base64(20)'
+
+[[rule]]
+id = "ruby-html-safe"
+languages = ["Ruby"]
+pattern = '\.html_safe([^\w?]|$)|(^|[^\w.])raw\s*\('
+category = "security"
+severity = "medium"
+message = "html_safe/raw turn off Rails' HTML escaping: XSS if the string holds user input"
+fix = "let Rails escape it, build HTML with content_tag/tag helpers, or sanitize() it"
+cwe = "CWE-79"
+effort = 15
+skip_tests = true
+explain = "Rails escapes every string written to a view unless it is marked html_safe (raw does the same). Marking a string that contains user data as safe lets that data inject script into the page. Build markup with tag helpers or safe_join, which escape their parts, or sanitize the input. A literal string with no interpolation is a false positive."
+bad = '"<b>#{user.name}</b>".html_safe'
+good = 'content_tag(:b, user.name)'
+
+# ---- Smells and debt ----
+
+[[rule]]
+id = "ruby-debugger"
+languages = ["Ruby"]
+pattern = '''binding\.(pry|irb)|(^|[^\w])(byebug|debugger)(\s*$|\s*;)|(^|[^\w])require\s*\(?\s*["']pry'''
+match = "raw"
+exclude = '^\s*#'
+category = "smell"
+severity = "medium"
+message = "Debugger breakpoint left in: the process stops and waits for input when it gets here"
+fix = "remove it before committing"
+effort = 2
+explain = "binding.pry, binding.irb, byebug and debugger pause the program and open a console. In a server or a CI job there is no one to answer it, so the request or job hangs. They are only meant for local debugging sessions; there's no false positive outside a dev-only script."
+bad = '''
+def total
+  binding.pry
+  items.sum(&:price)
+end'''
+good = '''
+def total
+  items.sum(&:price)
+end'''
+
+[[rule]]
+id = "ruby-puts"
+languages = ["Ruby"]
+pattern = '^\s*(puts|p|pp|print)(\s+[^\s=]|\s*\()'
+category = "smell"
+severity = "info"
+message = "Console output left in code"
+fix = "use Rails.logger or a Logger"
+effort = 1
+skip_tests = true
+per_file = true
+explain = "puts, p and pp write to stdout, which in a server ends up interleaved in logs with no level or context, or nowhere at all. A logger can be filtered and silenced. Command-line scripts, Rake tasks and generators that print on purpose are false positives."
+bad = 'puts "charging #{order.id}"'
+good = 'Rails.logger.info("charging #{order.id}")'
+
+[[rule]]
+id = "ruby-rescue-exception"
+languages = ["Ruby"]
+needle = "rescue"
+pattern = '(^|[^\w])rescue\s+(::)?Exception(\s|$|=>|,)'
+category = "smell"
+severity = "medium"
+message = "rescue Exception also catches Interrupt, SignalException and NoMemoryError"
+fix = "rescue StandardError (or a specific class)"
+effort = 5
+skip_tests = true
+explain = "Exception is the root of everything Ruby raises, including Ctrl-C (Interrupt), kill signals and SystemExit. Rescuing it makes processes hard to stop and hides real crashes. A bare rescue, or rescue StandardError, catches application errors only. A top-level handler that logs and re-raises is a false positive."
+bad = '''
+begin
+  sync!
+rescue Exception => e
+  logger.warn(e)
+end'''
+good = '''
+begin
+  sync!
+rescue StandardError => e
+  logger.warn(e)
+end'''
+
+[[rule]]
+id = "ruby-empty-rescue"
+languages = ["Ruby"]
+needle = "rescue"
+pattern = '(^|[^\w])rescue(\s+[A-Z][\w:]*)?(\s*=>\s*\w+)?\s*;\s*(nil\s*;?\s*)?end(\s|$|\.)|\srescue\s+nil\s*$'
+category = "smell"
+severity = "medium"
+message = "Error swallowed by an empty rescue or `rescue nil`"
+fix = "rescue the specific error you expect, and log or handle it"
+effort = 10
+skip_tests = true
+explain = "An empty rescue, or the modifier form `x rescue nil`, discards every StandardError, so typos, nil errors and failed network calls all look like success. Bugs then surface far from their cause. Rescue the one error you expect and handle it; a deliberate fallback for a single known error, with a comment, is a false positive."
+bad = 'price = Float(input) rescue nil'
+good = '''
+price = begin
+  Float(input)
+rescue ArgumentError
+  nil
+end'''
+
+[[rule]]
+id = "ruby-rubocop-disable"
+languages = ["Ruby"]
+needle = "rubocop:disable"
+pattern = 'rubocop:disable'
+match = "raw"
+category = "debt"
+severity = "info"
+message = "RuboCop cop switched off"
+fix = "fix the offense, or keep the disable narrow and say why"
+effort = 2
+explain = "A rubocop:disable comment hides a warning that someone decided not to fix. Each one is a small piece of debt, and a disable without a matching enable switches the cop off for the rest of the file. Keep them scoped to a line, with a reason."
+bad = 'def call(a, b, c, d, e, f) # rubocop:disable Metrics/ParameterLists'
+good = 'def call(request)'

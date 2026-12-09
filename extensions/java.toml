@@ -29,6 +29,11 @@ message = "SQL built by string concatenation"
 fix = "use a PreparedStatement with ? placeholders"
 cwe = "CWE-89"
 effort = 30
+explain = "Concatenating values into SQL lets a value containing a quote rewrite the query: read other rows, bypass a login or delete data. A PreparedStatement with ? placeholders (or JPA parameters) sends the values separately. Concatenating a constant or an allow-listed column name is a false positive."
+bad = "ResultSet rs = stmt.executeQuery(\"SELECT * FROM users WHERE name = '\" + name + \"'\");"
+good = '''
+PreparedStatement ps = conn.prepareStatement("SELECT * FROM users WHERE name = ?");
+ps.setString(1, name);'''
 
 [[rule]]
 id = "java-exec"
@@ -42,6 +47,9 @@ fix = "pass an argument array to ProcessBuilder, never a shell string"
 cwe = "CWE-78"
 effort = 20
 skip_tests = true
+explain = "Runtime.exec with one string splits it on spaces, and ProcessBuilder(\"sh\", \"-c\", ...) hands it to a shell, so quotes, ; and $(...) in input can run extra commands. Pass ProcessBuilder the program and each argument as separate strings. Fixed commands with no outside input are false positives."
+bad = 'Runtime.getRuntime().exec("ping " + host);'
+good = 'new ProcessBuilder("ping", "-c", "1", host).start();'
 
 [[rule]]
 id = "java-deserialization"
@@ -54,6 +62,9 @@ message = "Java deserialization of untrusted data can execute code"
 fix = "use JSON, or an ObjectInputFilter allow-list"
 cwe = "CWE-502"
 effort = 30
+explain = "ObjectInputStream.readObject builds any Serializable class on the classpath, and gadget chains in common libraries turn that into remote code execution. Never read it from a socket, request or file others can write. Use JSON with a known target type, or at least an ObjectInputFilter allow-list. Reading data your own process wrote is lower risk."
+bad = 'Object order = new ObjectInputStream(socket.getInputStream()).readObject();'
+good = 'Order order = mapper.readValue(socket.getInputStream(), Order.class);'
 
 [[rule]]
 id = "java-weak-hash"
@@ -67,6 +78,9 @@ message = "MD5/SHA-1 are broken for security use"
 fix = "use SHA-256, or bcrypt/argon2 for passwords"
 cwe = "CWE-328"
 effort = 10
+explain = "MD5 and SHA-1 collisions are cheap to produce, and both are far too fast for password hashing. Use SHA-256 for integrity, an HMAC for signing and bcrypt, scrypt or argon2 for passwords. Checksums for caching, or a protocol that mandates MD5, are false positives."
+bad = 'MessageDigest md = MessageDigest.getInstance("MD5");'
+good = 'MessageDigest md = MessageDigest.getInstance("SHA-256");'
 
 [[rule]]
 id = "java-insecure-random"
@@ -80,6 +94,9 @@ fix = "use SecureRandom for anything secret"
 cwe = "CWE-338"
 effort = 10
 skip_tests = true
+explain = "java.util.Random and Math.random are linear congruential generators: after a couple of outputs the rest can be predicted, so tokens and codes made with them can be guessed. SecureRandom uses the platform's cryptographic source. The rule only fires when the line mentions a token, password or similar; simulations and jitter are false positives."
+bad = 'String token = Long.toHexString(new Random().nextLong());'
+good = 'String token = Long.toHexString(new SecureRandom().nextLong());'
 
 [[rule]]
 id = "java-trust-all"
@@ -91,6 +108,9 @@ message = "TLS hostname verification disabled"
 fix = "use the default HostnameVerifier"
 cwe = "CWE-295"
 effort = 10
+explain = "A HostnameVerifier that accepts every host (ALLOW_ALL_HOSTNAME_VERIFIER, NoopHostnameVerifier or a lambda returning true) accepts a valid certificate for any site, so a man-in-the-middle with any certificate can read and change the traffic. Keep the default verifier. Code that only talks to a local dev server is the only real false positive."
+bad = 'conn.setHostnameVerifier((host, session) -> true);'
+good = 'conn.setSSLSocketFactory(pinnedContext.getSocketFactory());'
 
 [[rule]]
 id = "java-empty-catch"
@@ -102,6 +122,9 @@ severity = "medium"
 message = "Empty catch block swallows errors"
 fix = "handle, log or rethrow the exception"
 effort = 5
+explain = "An empty catch discards the exception, so failures look like success and surface later, far from their cause. Catch what you expect and log, handle or rethrow it. If ignoring it really is right, name the variable `ignored` and say why in a comment inside the block."
+bad = 'try { file.close(); } catch (IOException e) { }'
+good = 'try { file.close(); } catch (IOException e) { log.warn("close failed", e); }'
 
 [[rule]]
 id = "java-print-stack"
@@ -114,6 +137,9 @@ message = "printStackTrace writes to stderr and is easy to miss"
 fix = "log the exception with your logger"
 effort = 2
 skip_tests = true
+explain = "printStackTrace writes to stderr, outside your logging setup: no timestamp, level or request context, and in many servers nobody reads stderr. Pass the exception to your logger, which keeps the stack trace. Command-line tools are the only false positive."
+bad = 'e.printStackTrace();'
+good = 'log.error("sync failed", e);'
 
 [[rule]]
 id = "java-sysout"
@@ -126,6 +152,9 @@ message = "Console output left in code"
 fix = "use a logger"
 effort = 1
 skip_tests = true
+explain = "System.out and System.err bypass your logging setup, so the output has no level or context and can't be filtered or switched off. Use a logger. Command-line tools and main methods that print on purpose are false positives."
+bad = 'System.out.println("charging " + orderId);'
+good = 'log.info("charging {}", orderId);'
 
 [[rule]]
 id = "java-suppress"
@@ -138,3 +167,6 @@ severity = "info"
 message = "Compiler warning suppressed"
 fix = "fix the warning, or keep the suppression narrow and say why"
 effort = 2
+explain = "@SuppressWarnings hides a compiler warning that someone decided not to fix; on a class it hides it for every member. Keep it on the smallest declaration possible and say why in a comment. Unchecked casts the type system can't express are a common, legitimate case."
+bad = '@SuppressWarnings("unchecked")'
+good = 'List<Item> items = new ArrayList<>(raw);'

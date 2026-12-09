@@ -20,12 +20,16 @@ message = "Base image tagged :latest: builds change underneath you"
 fix = "pin a version tag, or better a digest (image@sha256:...)"
 cwe = "CWE-1357"
 effort = 5
+explain = "FROM image:latest means every build can start from a different base, so builds stop being reproducible and a broken or compromised upstream release flows straight in. Pin a version tag, or better a digest that can't be moved, and update it deliberately (Dependabot and Renovate can do it for you)."
+bad = 'FROM node:latest'
+good = 'FROM node:22.11-bookworm-slim'
 
 [[rule]]
 id = "docker-add-url"
 languages = ["Dockerfile"]
 needle = "add"
 pattern = '^add\s+(--\S+\s+)*https?://'
+exclude = '--checksum='
 match = "lower"
 category = "security"
 severity = "medium"
@@ -33,6 +37,9 @@ message = "ADD from a URL downloads with no checksum"
 fix = "use ADD --checksum=sha256:..., or RUN curl plus a checksum check"
 cwe = "CWE-494"
 effort = 10
+explain = "ADD with a URL downloads the file at build time with no integrity check, so a compromised or changed server changes your image. ADD --checksum=sha256:... (BuildKit) or RUN curl followed by a checksum check pins the content. URLs on infrastructure you control are lower risk."
+bad = 'ADD https://example.com/tool.tar.gz /opt/'
+good = 'ADD --checksum=sha256:24454f830cdb571e2c4ad15481119c43b3cafd48dd869a9b2945d1036d1dc68d https://example.com/tool.tar.gz /opt/'
 
 [[rule]]
 id = "docker-secret-in-env"
@@ -45,6 +52,9 @@ message = "Secret passed with ENV or ARG: it's stored in the image's layers and 
 fix = "use a build secret: RUN --mount=type=secret,id=... and docker build --secret"
 cwe = "CWE-538"
 effort = 20
+explain = "Values set with ENV or ARG are stored in the image's layers and history, where anyone who can pull the image can read them with docker history or by unpacking it. Use a build secret (RUN --mount=type=secret) for build time, and inject runtime secrets from the orchestrator. Non-secret values whose names merely contain TOKEN or KEY are false positives."
+bad = 'ENV DB_PASSWORD=hunter2'
+good = 'RUN --mount=type=secret,id=db_password ./migrate.sh'
 
 [[rule]]
 id = "docker-user-root"
@@ -58,18 +68,24 @@ message = "Container set to run as root: a breakout gets root on the host's cont
 fix = "create an unprivileged user and switch to it with USER at the end"
 cwe = "CWE-250"
 effort = 15
+explain = "A container running as root is root in the kernel's eyes, so a container escape or a mounted host path gives an attacker root on the host. Create an unprivileged user and switch to it with USER at the end of the Dockerfile. Switching to root temporarily for a few RUN lines, then back, is fine."
+bad = 'USER root'
+good = 'USER app'
 
 [[rule]]
 id = "docker-sudo"
 languages = ["Dockerfile"]
 needle = "sudo"
-pattern = '^run\s.*(^|[;&|\s])sudo\s'
+pattern = '^run\s(.*[;&|\s])?sudo\s'
 match = "lower"
 category = "smell"
 severity = "low"
 message = "sudo in a Dockerfile: RUN already runs as the current USER"
 fix = "switch USER around the commands that need root"
 effort = 5
+explain = "RUN already runs as the current USER; using sudo in a Dockerfile means sudo is installed in the image (more attack surface) and hides which steps need root. Switch USER to root around the steps that need it and back again afterwards."
+bad = 'RUN sudo apt-get install -y curl'
+good = 'RUN apt-get install -y curl'
 
 [[rule]]
 id = "docker-apt-upgrade"
@@ -82,3 +98,6 @@ severity = "info"
 message = "Package upgrade inside the image: builds stop being reproducible"
 fix = "update the base image instead"
 effort = 5
+explain = "Upgrading packages inside the image means the same Dockerfile produces different images on different days, and it bloats the layer. Rebuild on an updated base image instead, which gets the same fixes reproducibly. Base images that are rarely updated upstream are a reasonable exception."
+bad = 'RUN apt-get update && apt-get upgrade -y'
+good = 'RUN apt-get update && apt-get install -y --no-install-recommends curl'

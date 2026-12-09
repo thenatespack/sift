@@ -1,6 +1,6 @@
 [package]
 name = "sift"
-version = "0.2.1"
+version = "0.3.0"
 effects = ["fs", "env", "proc", "time"]
 
 [deps]

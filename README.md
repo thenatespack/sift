@@ -2,7 +2,8 @@
 
 One pass over a codebase for **code quality, code smells, tech debt and security
 vulnerabilities**, written in Auk. Reads Python, JavaScript, TypeScript, Rust and Auk out of the box, plus Go,
-Java, C, C++, Metal, Swift, shell scripts, Dockerfiles and GitHub Actions workflows through bundled
+Java, C, C++, C#, Kotlin, Ruby, PHP, Metal, Swift, shell scripts, Dockerfiles, Terraform,
+Kubernetes manifests and GitHub Actions workflows through bundled
 [extensions](#extensions), or any language you add. It also scans config files (`.env`, YAML,
 JSON, TOML…) for committed secrets, and git history for secrets that were removed but never rotated.
 
@@ -15,6 +16,8 @@ sift . --agent                    # compact JSON on stdout for Claude and other 
 sift . --fail-on high             # exit 1 if anything is high or critical (CI gate)
 sift . --since origin/main        # only what this branch changed
 sift . --sarif sift.sarif         # for GitHub code scanning and editors
+sift . --markdown sift.md         # a summary for pull request comments and CI job summaries
+sift explain py-sql-format        # what a rule means, why it matters, before and after
 sift init ci                      # GitHub Actions workflow; also: init hook, init config
 ```
 
@@ -58,10 +61,23 @@ scans don't use git (no blame, history or `--since`).
 - **Security**: Secrets (AWS, GitHub, Slack, Stripe, Google keys, private keys, JWTs, credentials in URLs, hard-coded passwords, `.env` values) · injection (`eval`/`exec`, shell commands, SQL built from strings) · unsafe deserialization (`pickle`, `yaml.load`) · TLS verification off · weak hashes (MD5/SHA-1) · predictable randomness for tokens · XSS sinks (`innerHTML`, `document.write`, `dangerouslySetInnerHTML`) · tokens in `localStorage` · plain-HTTP URLs · Auk FFI bindings and shell calls · Rust `unsafe` without a `// SAFETY:` comment, `transmute`, `static mut`, TLS checks off, `format!`-built SQL
 - **Quality**: Cyclomatic complexity, function length, parameter count, file length, duplicated blocks across files
 - **Code smells**: Deep nesting · bare/empty `except`/`catch` · mutable default args · wildcard imports · globals · `==` vs `===` · `var` · `any` · leftover `console.log`/`debugger`/`peek` · Auk `!` unwraps · Rust `unwrap()`, `panic!`, `dbg!`, `mem::forget` · mixed indentation · long lines
-- **Tech debt**: `TODO`/`FIXME`/`HACK`/`XXX`/`BUG` notes · commented-out code · checker suppressions (`@ts-ignore`, `eslint-disable`, `# type: ignore`, `noqa`) · Rust `#[allow(..)]` · unfilled Auk `??` holes and Rust `todo!`/`unimplemented!`
+- **Tech debt**: `TODO`/`FIXME`/`HACK`/`XXX`/`BUG` notes · commented-out code · checker suppressions (`@ts-ignore`, `eslint-disable`, `# type: ignore`, `noqa`) · Rust `#[allow(..)]` · unfilled Auk `??` holes and Rust `todo!`/`unimplemented!` · dead code (private functions nothing uses) · `sift:ignore` comments that hide nothing
 
 Comments and string contents are stripped before keyword checks (Rust raw strings and lifetimes included), so `"eval("` in a string or
 a comment doesn't fire, and code examples in doc comments don't count as commented-out code. String interpolations (`"{expr}"`, `` `${expr}` ``) count as code.
+Injection findings (shell commands, SQL, `eval`, XSS, deserialization) get a light data-flow
+check in the enclosing function. When a parameter or request input reaches the call, the
+message says so (`` `cmd` is a parameter ``). When only literals and UPPER_CASE constants
+reach it, the finding drops to low (`only constants reach it here`). Anything else keeps its
+severity.
+
+**Dead code** is a function that can only be called from its own file or module and isn't
+mentioned anywhere in the scanned files, by each language's own rules: Python `_name`,
+JavaScript/TypeScript functions not exported, Auk `fn` without `pub`, Rust free `fn` without
+`pub`, Go lowercase free functions, `private` methods in Java, C#, Kotlin, Swift and PHP, and
+C/C++ `static` functions. A name used anywhere else, even in a string or a comment, counts as
+used, so callbacks by name aren't flagged.
+
 Test code (test files, Auk `test` blocks, Rust `#[cfg(test)]`/`#[test]` items) is exempt from rules that are normal there.
 `node_modules`, `.venv`, `dist`, `build`, `vendor`, `_vendor` and hidden folders are skipped.
 
@@ -95,10 +111,21 @@ Scores always describe the whole project; the report says what the list was narr
 
 None of them overwrite an existing file unless you add `--force`.
 
+**Markdown** (`--markdown <file>`, `-` for stdout) is a short report for a pull request comment or
+a CI job summary. It has the grade, what the findings were narrowed to (`--since`, the baseline
+with its known and fixed counts, `--author`), and whether `--fail-on` failed. A table lists
+each finding with its fix and a link to the line on GitHub, GitLab, Bitbucket or Codeberg, and
+each rule's documentation is folded underneath. The first line is `<!-- sift-report -->`, so
+a bot can find and update its earlier comment. When the file is `$GITHUB_STEP_SUMMARY`, Sift
+appends to it. `sift init ci` writes the job summary and posts one comment per pull request,
+updated on each push. Pull requests from forks get a read-only token, so they get only the job
+summary.
+
 **SARIF** (`--sarif <file>`) is the standard format for code scanning: GitHub shows findings as
 pull request annotations, and VS Code's SARIF viewer shows them inline. Each result carries
 its rule, CWE, severity, location (from the repository's top) and Sift's stable id as a
-fingerprint.
+fingerprint. Each rule carries its documentation as `help`, so GitHub shows the explanation
+and the before-and-after example next to the alert.
 
 ## Project config
 
@@ -116,6 +143,8 @@ since = "origin/main"
 history = true                     # record each run for the trend
 blame = true
 churn_months = 12                  # change hotspots look this far back (0: off)
+require_reason = false             # sift:ignore comments must say why after `--`
+cache = true                       # reuse unchanged files' results (.sift/cache)
 
 [limits]
 complexity = 10
@@ -255,8 +284,8 @@ to find code quality, tech debt and security issues; fix by severity, using each
 Add languages, add or change rules, and switch rules off with TOML files. No rebuild is
 needed. Sift loads, in this order:
 
-1. The **built-in extensions**: the files in `extensions/` (Go, Java, C, C++, Metal, Swift,
-   Shell, Dockerfile, GitHub Actions), compiled into sift by `scripts/bundle_extensions.py`
+1. The **built-in extensions**: the files in `extensions/` (Go, Java, C, C++, C#, Kotlin,
+   Ruby, PHP, Metal, Swift, Shell, Dockerfile, Terraform, Kubernetes, GitHub Actions), compiled into sift by `scripts/bundle_extensions.py`
    (`install.sh` runs it). After editing one, reinstall.
 2. `~/.config/sift/extensions/*.toml`: yours, for every project.
 3. `<scanned folder>/.sift/extensions/*.toml`: the project's own, so they can be committed
@@ -282,6 +311,12 @@ extensions runs no code.
 - **Shell** (`shell.toml`; `.sh .bash .zsh .ksh`): `curl … | sh`, TLS checks off, `chmod 777`, `eval`, `rm -rf "$VAR/"*` without `${VAR:?}`, fixed `/tmp` names, backticks. The download, TLS, chmod and rm rules also check Dockerfiles and workflows
 - **Dockerfile** (`dockerfile.toml`; `Dockerfile`, `Containerfile`, `*.dockerfile`): `:latest` base images, `ADD` from URLs, secrets in `ENV`/`ARG`, `USER root`, `sudo`, package upgrades
 - **GitHub Actions** (`github-actions.toml`; `.github/workflows/*.yml`, `action.yml`): script injection from `${{ github.event… }}`, third-party actions not pinned to a SHA, `pull_request_target`, `permissions: write-all`, `secrets: inherit`, `::set-env`
+- **Ruby** (`ruby.toml`; `.rb .rake .gemspec`, `Rakefile`, `Gemfile`): `eval`/`instance_eval` of strings, `send` with request input, interpolated shell commands (`system`, backticks, `%x`, `IO.popen`, `Open3`), interpolated SQL in `where`/`find_by_sql`/`execute`, `Marshal.load`, `YAML.load`, `VERIFY_NONE`, MD5/SHA-1, `rand` secrets, `html_safe`/`raw`, `binding.pry`/`byebug`, `puts`, `rescue Exception`, empty `rescue`/`rescue nil`, `rubocop:disable`
+- **PHP** (`php.toml`; `.php .phtml`): `eval`, `system`/`exec`/`shell_exec`/`passthru`/`popen` and backticks with variables, SQL built with `.` or `"$var"`, `unserialize`, `include`/`require` of a variable, MD5/SHA-1 passwords, `rand`/`mt_rand`/`uniqid` secrets, cURL/Guzzle TLS checks off, echoing `$_GET`/`$_POST`, `extract($_POST)`, `var_dump`/`print_r`/`dd`, `@` error suppression, empty catch
+- **C#** (`csharp.toml`; `.cs`): SQL concatenation and interpolation (`SqlCommand`, `CommandText`, `FromSqlRaw`), `Process.Start` with cmd/sh/PowerShell, `BinaryFormatter` and `TypeNameHandling`, MD5/SHA-1, `System.Random` secrets, certificate validation callbacks returning true, empty catch, `catch (Exception)`, `Console.WriteLine`, `#pragma warning disable`/`SuppressMessage`
+- **Kotlin** (`kotlin.toml`; `.kt .kts`): `Runtime.exec` and shell `ProcessBuilder`, SQL templates in `rawQuery`/`execSQL`/`createQuery`, `!!`, MD5/SHA-1, `Random` secrets, trust-all `TrustManager`/`HostnameVerifier`, empty catch, `println`, `@Suppress`, `TODO()`
+- **Terraform** (`terraform.toml`; `.tf .tfvars`): ingress from `0.0.0.0/0`, public S3/GCS buckets, encryption off, `publicly_accessible = true`, hard-coded credentials, `*` IAM actions and resources, logging off, git module sources without `?ref=`. Secrets are still checked in these files
+- **Kubernetes** (`kubernetes.toml`; rules for YAML and JSON config files, no language of its own): `privileged`, `allowPrivilegeEscalation`, `hostNetwork`/`hostPID`/`hostIPC`, `runAsUser: 0`, `:latest` or untagged images, `hostPath` volumes, `SYS_ADMIN`/`ALL` capabilities. These also check docker-compose files and Helm templates
 - **Metal** (`metal.toml`; `.metal`): large per-thread arrays (register spills), `mem_none` barriers, `discard_fragment`, `as_type`, shader logging, `double`, `precise::` math
 
 `.h` files are read as C++. The C rules cover both languages, so pure-C headers lose
@@ -337,6 +372,9 @@ exclude = ''             # skip lines matching this regex
 skip_tests = false       # don't report in test code
 per_file = false         # report once per file, with a count
 justified_by = ""        # skip when a comment on the line or the 3 above contains this, e.g. "SAFETY"
+explain = "Why it matters, and when it's a false positive."   # for `sift explain`
+bad = "legacyFetch('/api/users')"   # an example that fires
+good = "api.get('/api/users')"      # the same code fixed
 ```
 
 Regexes support classes, `\d \w \s`, groups, alternation, `^ $` and greedy and lazy
@@ -358,18 +396,57 @@ files in `extensions/` for complete examples.
 
 `sift --help` lists every option. In short:
 
-- **Output:** `--html` · `--json` · `--sarif` · `--agent` · `--all` · `--limit N` · `--min <sev>` · `--context N` · `--quiet` · `--brief` · `--show-secrets`
+- **Output:** `--html` · `--json` · `--sarif` · `--markdown` · `--agent` · `--all` · `--limit N` · `--min <sev>` · `--context N` · `--quiet` · `--brief` · `--show-secrets`
 - **New findings only:** `--since <ref>` · `--staged` · `--baseline <file>` · `--save-baseline <file>` · `--no-baseline` · `--author <name>`
 - **Git:** `--no-blame` · `--no-git` · `--scan-history` · `--history-commits N` · `--record`
+- **Speed:** `--no-cache`
 - **Rules:** `--config <file>` · `--no-config` · `--ext <path>` · `--no-ext` · `--list` · `--fail-on <sev>` · `--max-complexity N` (10) · `--max-function-lines N` (50) · `--max-params N` (5) · `--max-file-lines N` (500)
 
 Extension file names can be suffixes (`.go`), exact names (`Dockerfile`), name patterns
-(`Dockerfile.*`) or path patterns (`.github/workflows/*.yml`).
+(`Dockerfile.*`) or path patterns (`.github/workflows/*.yml`). A name pattern with capitals
+matches case-sensitively, so `Dockerfile.*` doesn't claim `dockerfile.toml`.
 
 ## Suppressing
 
 Put `sift:ignore` in a comment on the line, `sift:ignore-next-line` on the line before, or
-`sift:ignore-file` anywhere in the file.
+`sift:ignore-file` anywhere in the file. Name the rules it hides, and say why after `--`:
+
+```python
+value = eval(expr)  # sift:ignore py-eval -- expr comes from our own config file
+# sift:ignore-next-line secret-*, insecure-http -- test fixture, not a real key
+```
+
+- Without rule ids, the comment hides every rule. Without `--`, words that aren't rule ids
+  count as the reason (`# sift:ignore legacy code`). A prefix ending in `*` covers a family
+  of rules (`secret-*`).
+- The directive must start its comment, so a comment that merely mentions sift:ignore in a
+  sentence doesn't count.
+- A comment that hides nothing is reported as `unused-suppression`, so stale ones get cleaned
+  up. One naming a rule that doesn't exist is reported as `unknown-suppression`, with the
+  closest ids suggested by `sift explain`.
+- `require_reason = true` in `.sift.toml` reports any suppression without a reason
+  (`suppression-no-reason`).
+- The JSON report lists every suppression with its rules, its reason and how many findings it
+  hid (`suppressions`), for audits.
+
+## Explaining rules
+
+`sift explain <rule>` shows what a rule looks for and why it matters, when it's a false
+positive, the fix, and an example before and after. It covers built-in rules, checks and
+extension rules (give a path to include a project's own: `sift explain my-rule path/to/project`).
+A mistyped id gets suggestions. The same text goes into SARIF `help`, the Markdown report and
+the JSON report's `rules` object (for the rules behind the listed findings). Extension rules
+document themselves with `explain`, `bad` and `good` (see [Adding rules](#adding-rules)).
+
+## Speed
+
+Each file's own results (pattern rules, metrics, function list) are cached in
+`.sift/cache/` under the scanned folder. They are reused while the file's text, Sift's
+version, the rules, the languages and the limits stay the same. The cross-file checks
+(duplicates, dead code, suppressions) and everything from git always run again. On 370,000
+lines, a cached run takes about half a second instead of four. The folder has its own
+`.gitignore`. `--no-cache` or `cache = false` turns the cache off, and deleting the folder is
+always safe. Library scans don't cache.
 
 ## Layout
 
@@ -384,8 +461,14 @@ Put `sift:ignore` in a comment on the line, `sift:ignore-next-line` on the line 
 | `src/funcs.auk` | function extraction and metrics (complexity, length, params, nesting) |
 | `src/rules.auk` | the built-in pattern rules (security, smells, debt) |
 | `src/ext.auk` | loads extension files: languages, rules, disabled rules |
-| `extensions/` | bundled extensions (Go, Java, C, C++, Metal) |
-| `src/checks.auk` | structural checks: function limits, file checks, duplication, suppression |
+| `extensions/` | the bundled extensions |
+| `src/checks.auk` | structural checks: function limits, file checks, duplication |
+| `src/ignores.auk` | `sift:ignore` comments: parsing, applying, unused and unknown ones |
+| `src/taint.auk` | the data-flow check that re-grades injection findings |
+| `src/deadcode.auk` | private functions nothing uses |
+| `src/explain.auk`, `src/docs.auk` | `sift explain` and the documentation of every built-in rule |
+| `src/mdreport.auk` | the Markdown report |
+| `src/cache.auk` | the per-file result cache |
 | `src/score.auk` | scores, grades, debt estimate, hotspots |
 | `src/report.auk`, `src/htmlreport.auk` | terminal and HTML output |
 | `src/blame.auk` | git blame for flagged lines: commit, author, date, message |
@@ -402,6 +485,8 @@ Run the tests with `auk test`.
 ## Limits
 
 These are heuristics, not a full parser or data-flow analysis. Security rules flag risky
-*patterns*: they can't tell whether input really reaches a dangerous call. Sift doesn't check
+*patterns*. The data-flow check looks only inside one function, follows only straight-line
+assignments and doesn't track aliasing, so it can't prove whether input really reaches a
+dangerous call. It only lowers a finding when nothing but constants reach the call. Sift doesn't check
 dependencies against CVE databases. Pair it with `npm audit`, `pip-audit` or OSV-Scanner for
 that.

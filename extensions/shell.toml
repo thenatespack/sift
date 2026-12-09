@@ -29,6 +29,12 @@ message = "Script downloaded and run unchecked: whoever controls the URL (or the
 fix = "download it, verify a pinned checksum or signature, then run it"
 cwe = "CWE-494"
 effort = 20
+explain = "Piping a download straight into sh runs whatever the server (or anyone who controls the network or the domain) sends, with no chance to check it, and a dropped connection can run half a script. Download to a file, verify a pinned checksum or signature, then run it. Installers from your own pinned, HTTPS-only infrastructure are lower risk."
+bad = 'curl -fsSL https://get.example.com/install.sh | sh'
+good = '''
+curl -fsSLo install.sh https://get.example.com/install.sh
+echo "$INSTALL_SHA256  install.sh" | sha256sum -c -
+sh install.sh'''
 
 [[rule]]
 id = "sh-tls-off"
@@ -42,6 +48,9 @@ message = "TLS certificate checks switched off: anyone on the network can impers
 fix = "fix the trust store (or pass --cacert) instead of disabling verification"
 cwe = "CWE-295"
 effort = 20
+explain = "curl -k, wget --no-check-certificate and git http.sslVerify=false accept any certificate, so anyone on the network can serve you a different file or steal the credentials you send. Fix the trust store, or pass --cacert for a private CA. A throwaway local test server is the only false positive."
+bad = 'curl -k https://internal.example.com/api'
+good = 'curl --cacert /etc/ssl/internal-ca.pem https://internal.example.com/api'
 
 [[rule]]
 id = "sh-chmod-777"
@@ -56,6 +65,9 @@ message = "World-writable permissions: any user or process can change these file
 fix = "grant only what's needed, e.g. 755 for programs and 644 for files"
 cwe = "CWE-732"
 effort = 5
+explain = "Mode 777 lets every user and process on the machine change or replace the files, including scripts that root or a service will later run. Grant only what's needed: 755 for programs and directories, 644 for files, or set an owner with chown. Shared scratch directories should use 1777 (sticky) instead."
+bad = 'chmod -R 777 /srv/app'
+good = 'chmod -R 755 /srv/app'
 
 [[rule]]
 id = "sh-eval"
@@ -68,6 +80,9 @@ message = "eval runs its argument as shell code; injection if any part comes fro
 fix = "call the command directly, using arrays for dynamic arguments"
 cwe = "CWE-95"
 effort = 20
+explain = "eval re-parses its arguments as shell code, so any value containing ;, $(...) or quotes runs as commands. Call the command directly and build dynamic argument lists with arrays. eval of fixed text, or of output from a trusted tool designed for it (like ssh-agent), is a false positive."
+bad = 'eval "$cmd $args"'
+good = '"$cmd" "${args[@]}"'
 
 [[rule]]
 id = "sh-rm-unguarded-var"
@@ -82,6 +97,9 @@ message = "rm -r on \"$VAR/\" or \"$VAR/\"*: if the variable is empty or unset t
 fix = "write ${VAR:?} so the script stops when it's empty, and use set -u"
 cwe = "CWE-1188"
 effort = 5
+explain = "If the variable is empty or unset, rm -rf \"$DIR/\" becomes rm -rf / and \"$DIR/\"* becomes /*, which has wiped real machines. ${DIR:?} stops the script with an error instead, and set -u catches unset variables everywhere. A variable assigned a constant just above is a low-risk false positive."
+bad = 'rm -rf "$BUILD_DIR/"*'
+good = 'rm -rf "${BUILD_DIR:?}/"*'
 
 [[rule]]
 id = "sh-predictable-temp"
@@ -96,6 +114,11 @@ message = "Fixed name in /tmp: another user can create it first, or link it some
 fix = "use tmp=$(mktemp) and trap 'rm -f \"$tmp\"' EXIT"
 cwe = "CWE-377"
 effort = 10
+explain = "A fixed name in /tmp can be created first by another user, often as a symlink pointing at a file you'll then overwrite, or read by them after you write it. mktemp creates a fresh file with a random name and safe permissions. Single-user machines and containers are lower risk."
+bad = 'sort data.txt > /tmp/sorted.txt'
+good = '''
+tmp=$(mktemp)
+sort data.txt > "$tmp"'''
 
 [[rule]]
 id = "sh-backticks"
@@ -110,3 +133,6 @@ message = "Backtick command substitution: hard to nest and to read"
 fix = "use $(...)"
 effort = 2
 per_file = true
+explain = "Backtick command substitution can't be nested without escaping and is easy to confuse with quotes. $(...) does the same job, nests cleanly and is POSIX. There's no behavior change in switching, so this is informational."
+bad = 'now=`date +%s`'
+good = 'now=$(date +%s)'

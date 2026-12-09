@@ -1,0 +1,181 @@
+# Kotlin support for Sift, built into sift (see scripts/bundle_extensions.py).
+# sift:ignore-file -- the `bad` examples below fire on purpose (sift explain)
+# Copy it to ~/.config/sift/extensions/ or <project>/.sift/extensions/ to customize it.
+# Sift doesn't parse "$x" and "${...}" templates in Kotlin strings, so the injection rules
+# match the raw line.
+
+[language]
+name = "Kotlin"
+extensions = [".kt", ".kts"]
+line_comment = "//"
+block_comment = ["/*", "*/"]
+strings = ['"""', '"', "'"]
+multiline_strings = ['"""']
+raw_strings = ['"""']
+decisions = ["if", "for", "while", "catch", "&&", "||", "?:"]
+test_files = ["/src/test/", "/src/androidTest/", "Test.kt", "Tests.kt"]
+
+[language.functions]
+# `fun name(`, `fun <T> name(` and extension functions `fun Type.name(`, after modifiers.
+# Group 5 is the name.
+pattern = '^((public|private|protected|internal|override|open|abstract|final|suspend|inline|operator|infix|tailrec|external|actual|expect)\s+)*fun\s+(<[^>]*>\s*)?([\w.<>?]+\.)?(\w+)\s*\('
+name_group = 5
+body = "braces"
+
+[[rule]]
+id = "kt-exec"
+languages = ["Kotlin"]
+pattern = '''Runtime\.getRuntime\(\)\.exec\(|ProcessBuilder\(\s*(listOf\(\s*)?"(sh|bash|/bin/sh|/bin/bash|cmd(\.exe)?)"'''
+match = "raw"
+exclude = '^\s*//'
+category = "security"
+severity = "high"
+message = "Shell command execution"
+fix = "pass the program and its arguments as a list to ProcessBuilder, never a shell string"
+cwe = "CWE-78"
+effort = 20
+skip_tests = true
+explain = "Runtime.exec with a single string splits it on spaces in surprising ways, and ProcessBuilder(\"sh\", \"-c\", ...) hands the string to a shell, where quotes, ; and $(...) in a templated value run extra commands. Give ProcessBuilder the program and each argument separately. Fixed commands with no outside input are false positives."
+bad = 'Runtime.getRuntime().exec("ping -c 1 $host")'
+good = 'ProcessBuilder("ping", "-c", "1", host).start()'
+
+[[rule]]
+id = "kt-sql-template"
+languages = ["Kotlin"]
+pattern = '''(rawQuery|execSQL|createQuery|createNativeQuery|createSQLQuery|executeQuery|executeUpdate|execute|prepareStatement|compileStatement|queryForObject|queryForList)\s*\(\s*("""|")([^"\\]|\\.)*(\$\{|\$[a-zA-Z_])|(rawQuery|execSQL|createQuery|createNativeQuery|executeQuery|executeUpdate|prepareStatement)\s*\(\s*"[^"]*"\s*\+'''
+match = "raw"
+exclude = '^\s*//'
+category = "security"
+severity = "high"
+message = "SQL built with a string template or concatenation: SQL injection if any part comes from input"
+fix = "use ? (or :name) placeholders and pass the values as bind arguments"
+cwe = "CWE-89"
+effort = 30
+explain = "A $value or ${expr} template inside SQL text is pasted in verbatim, so input containing a quote can rewrite the query. rawQuery and execSQL take selectionArgs/bindArgs, JDBC has PreparedStatement parameters and JPA has setParameter: all keep data out of the SQL. Templating a constant or an allow-listed column name is a false positive."
+bad = 'db.rawQuery("SELECT * FROM notes WHERE owner = \"$user\"", null)'
+good = 'db.rawQuery("SELECT * FROM notes WHERE owner = ?", arrayOf(user))'
+
+[[rule]]
+id = "kt-not-null-assertion"
+languages = ["Kotlin"]
+needle = "!!"
+pattern = '[\w\)\]]!!'
+category = "smell"
+severity = "low"
+message = "!! throws a NullPointerException when the value is null"
+fix = "handle null with ?., ?:, let, or requireNotNull with a message"
+effort = 5
+skip_tests = true
+per_file = true
+explain = "The !! operator turns Kotlin's null safety off: when the value is null, it throws a bare NullPointerException with no hint of what was missing. Prefer ?. and ?: to handle null, or requireNotNull/checkNotNull with a message when null really is a bug. Values that a framework guarantees are set (and lateinit can't express) are acceptable."
+bad = 'val name = user!!.name'
+good = 'val name = user?.name ?: "anonymous"'
+
+[[rule]]
+id = "kt-weak-hash"
+languages = ["Kotlin"]
+pattern = '''MessageDigest\.getInstance\(\s*"(MD5|SHA-?1|md5|sha-?1)"|DigestUtils\.(md5|sha1)\w*\('''
+match = "raw"
+exclude = '^\s*//'
+category = "security"
+severity = "medium"
+message = "MD5/SHA-1 are broken for security use"
+fix = "use SHA-256, or bcrypt/argon2 for passwords"
+cwe = "CWE-328"
+effort = 10
+explain = "Collisions for MD5 and SHA-1 are cheap to produce, and both are far too fast for password storage. Use SHA-256 for integrity, an HMAC for signing and bcrypt, scrypt or argon2 for passwords. Checksums for caching, or a protocol that mandates MD5, are false positives."
+bad = 'val digest = MessageDigest.getInstance("MD5").digest(bytes)'
+good = 'val digest = MessageDigest.getInstance("SHA-256").digest(bytes)'
+
+[[rule]]
+id = "kt-insecure-random"
+languages = ["Kotlin"]
+pattern = '(^|[^\w])Random(\s*\(|\.next\w*\s*\()|Math\.random\s*\(|\.random\s*\(\s*\)'
+also = ["token", "secret", "password", "salt", "nonce", "session", "otp", "key", "code"]
+category = "security"
+severity = "medium"
+message = "java.util.Random and kotlin.random are predictable"
+fix = "use java.security.SecureRandom for anything secret"
+cwe = "CWE-338"
+effort = 10
+skip_tests = true
+explain = "java.util.Random, kotlin.random.Random and Math.random are fast, non-cryptographic generators whose output can be predicted, so tokens, OTPs and reset codes made with them can be guessed. SecureRandom uses the platform's cryptographic source. The rule only fires when the line mentions a token, key, code or similar; shuffling or jitter is a false positive."
+bad = 'val otp = Random.nextInt(100000, 999999)'
+good = 'val otp = SecureRandom().nextInt(900000) + 100000'
+
+[[rule]]
+id = "kt-trust-all"
+languages = ["Kotlin"]
+pattern = 'checkServerTrusted\s*\([^)]*\)\s*(\{\s*\}|=\s*Unit)|[Hh]ostnameVerifier\s*(\(\s*)?\{\s*\w*\s*,\s*\w*\s*->\s*true\s*\}|ALLOW_ALL_HOSTNAME_VERIFIER|NoopHostnameVerifier'
+category = "security"
+severity = "high"
+message = "TLS certificate or hostname checks disabled: anyone on the network can impersonate the server"
+fix = "use the platform's default TrustManager and HostnameVerifier; pin certificates or add a private CA instead"
+cwe = "CWE-295"
+effort = 20
+skip_tests = true
+explain = "A TrustManager whose checkServerTrusted does nothing accepts every certificate, and a HostnameVerifier that returns true accepts a valid certificate for any site. Either lets a man-in-the-middle read and change the traffic. On Android, trust a private CA with a network security config; elsewhere, add it to a KeyStore. Code that only runs against a local dev server is the only real false positive."
+bad = 'builder.hostnameVerifier { _, _ -> true }'
+good = 'builder.certificatePinner(CertificatePinner.Builder().add("api.example.com", PIN).build())'
+
+[[rule]]
+id = "kt-empty-catch"
+languages = ["Kotlin"]
+needle = "catch"
+pattern = 'catch\s*\([^)]*\)\s*\{\s*\}'
+category = "smell"
+severity = "medium"
+message = "Empty catch block swallows errors"
+fix = "handle, log or rethrow the exception"
+effort = 5
+explain = "An empty catch discards the exception, so failures look like success and surface later, far from their cause. Catch the specific exception you expect and log or handle it, or use runCatching and deal with the failure. If ignoring it really is right, name the variable `ignored` and say why in a comment."
+bad = 'try { file.delete() } catch (e: Exception) {}'
+good = '''
+try { file.delete() } catch (e: IOException) {
+    log.warn("could not delete $file", e)
+}'''
+
+[[rule]]
+id = "kt-println"
+languages = ["Kotlin"]
+pattern = '(^|[^\w.])(println|print)\s*\(|System\.(out|err)\.print'
+category = "smell"
+severity = "info"
+message = "Console output left in code"
+fix = "use a logger (or Log.d on Android)"
+effort = 1
+skip_tests = true
+per_file = true
+explain = "println writes to stdout with no level or context; on Android it goes to logcat untagged, and in a server it's usually lost. A logger can be filtered and switched off in release builds. Command-line tools and .kts scripts that print on purpose are false positives."
+bad = 'println("syncing $count items")'
+good = 'log.info("syncing {} items", count)'
+
+[[rule]]
+id = "kt-suppress"
+languages = ["Kotlin"]
+needle = "@"
+pattern = '@(file:)?Suppress(Warnings|Lint)?\s*\('
+match = "raw"
+category = "debt"
+severity = "info"
+message = "Compiler or lint warning suppressed"
+fix = "fix the warning, or keep the suppression narrow and say why"
+effort = 2
+explain = "@Suppress, @SuppressWarnings and @SuppressLint hide a warning someone decided not to fix. On a class or with @file: they hide it for everything inside. Keep them on the smallest declaration possible, with a comment saying why."
+bad = '@Suppress("UNCHECKED_CAST")'
+good = 'val items = raw.filterIsInstance<Item>()'
+
+[[rule]]
+id = "kt-todo"
+languages = ["Kotlin"]
+needle = "TODO"
+pattern = '(^|[^\w.])TODO\s*\('
+category = "smell"
+severity = "medium"
+message = "TODO() throws NotImplementedError when it runs"
+fix = "implement it, or throw a specific exception with a message"
+effort = 15
+skip_tests = true
+explain = "Kotlin's TODO() compiles fine and throws NotImplementedError at runtime, so an unfinished branch crashes the first time it's reached in production. Finish it, or throw UnsupportedOperationException with a message if the case really is unsupported. Stubs in an unreleased prototype are the only false positive."
+bad = 'override fun refund(order: Order): Receipt = TODO()'
+good = 'override fun refund(order: Order): Receipt = payments.refund(order.paymentId)'

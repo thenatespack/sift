@@ -124,7 +124,7 @@ fn param_count(text: str, lang: model.Lang): int {
 
 /// The text between the `(` at or after (line, col) and its matching `)`, possibly spanning
 /// lines; returns (text, line index of the `)`).
-fn paren_span(code: [str], line: int): (str, int) {
+pub fn paren_span(code: [str], line: int): (str, int) {
   var depth = 0
   var started = false
   var out: [char] = []

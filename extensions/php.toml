@@ -1,0 +1,269 @@
+# PHP support for Sift, built into sift (see scripts/bundle_extensions.py).
+# Copy it to ~/.config/sift/extensions/ or <project>/.sift/extensions/ to customize it.
+# Sift doesn't parse "$var" interpolation in PHP strings, so the injection rules match the
+# raw line. Backticks aren't declared as strings: their contents stay code, so the
+# backtick rule can see variables in them.
+
+[language]
+name = "PHP"
+extensions = [".php", ".phtml"]
+line_comment = "//"
+block_comment = ["/*", "*/"]
+strings = ['"', "'"]
+decisions = ["if", "elseif", "for", "foreach", "while", "case", "catch", "&&", "||", "??", "and", "or"]
+test_files = ["Test.php", "/tests/", "/test/"]
+
+[language.functions]
+# `function name(`, after visibility and other modifiers. Group 3 is the name.
+pattern = '^((public|protected|private|static|final|abstract)\s+)*function\s+&?(\w+)\s*\('
+name_group = 3
+body = "braces"
+
+# ---- Injection ----
+
+[[rule]]
+id = "php-eval"
+languages = ["PHP"]
+pattern = '(^|[^\w>$:])(eval|create_function)\s*\('
+category = "security"
+severity = "high"
+message = "eval runs a string as PHP code; code injection if any part comes from input"
+fix = "call the code directly, or dispatch through an allow-listed array of callables"
+cwe = "CWE-95"
+effort = 20
+skip_tests = true
+explain = "eval (and the removed create_function) compiles a string as PHP with the full rights of the web server. Any request data that reaches it lets an attacker run arbitrary code. There is almost always a direct alternative: a callable, a match/switch, or a lookup table. Template engines that compile to cached files are the rare false positive."
+bad = 'eval("\$total = " . $_POST["expr"] . ";");'
+good = '$total = calculate($_POST["a"], $_POST["b"]);'
+
+[[rule]]
+id = "php-shell"
+languages = ["PHP"]
+pattern = '(^|[^\w>$:])(system|exec|shell_exec|passthru|popen|proc_open|pcntl_exec)\s*\([^;]*\$'
+exclude = '^\s*(//|#|\*)|escapeshellarg'
+match = "raw"
+category = "security"
+severity = "high"
+message = "Shell command built from a variable: command injection if it comes from input"
+fix = "wrap every argument in escapeshellarg(), or pass an argument array to proc_open (PHP 7.4+)"
+cwe = "CWE-78"
+effort = 20
+skip_tests = true
+explain = "system, exec, shell_exec, passthru and popen hand their string to /bin/sh, so a variable that holds `; rm -rf ~` or `$(curl ...)` runs as a command. escapeshellarg() quotes a single argument safely, and proc_open with an array skips the shell altogether. A variable that only ever holds a constant is a false positive."
+bad = 'exec("convert " . $_GET["file"] . " out.png");'
+good = 'exec("convert " . escapeshellarg($_GET["file"]) . " out.png");'
+
+[[rule]]
+id = "php-backtick"
+languages = ["PHP"]
+needle = "`"
+pattern = '`[^`]*\$[^`]*`'
+category = "security"
+severity = "high"
+message = "Backtick shell command with a variable: command injection if it comes from input"
+fix = "use exec() with escapeshellarg() on every argument, or proc_open with an array"
+cwe = "CWE-78"
+effort = 20
+skip_tests = true
+explain = "PHP's backtick operator is shell_exec in disguise: the string, with its variables interpolated, is run by /bin/sh. It's easy to miss in review and can't be disabled separately. Use exec() or proc_open with escaped arguments. A variable holding a constant is a false positive."
+bad = '$out = `ls $dir`;'
+good = '$out = shell_exec("ls " . escapeshellarg($dir));'
+
+[[rule]]
+id = "php-sql-injection"
+languages = ["PHP"]
+pattern = '''(mysqli_query|mysql_query|pg_query|sqlsrv_query|mysqli_multi_query|->(query|exec|prepare|multi_query|whereraw|selectraw|orderbyraw|havingraw)|db::(select|statement|raw|unprepared))\s*\(\s*(\$[a-z_]\w*\s*,\s*)?("([^"\\]|\\.)*\$[a-z_{]|"([^"\\]|\\.)*"\s*\.\s*\$|'[^']*'\s*\.\s*\$)|"\s*(select\s[^"]*\sfrom|insert\s+into|update\s+\S+\s+set|delete\s+from)\s[^"]*\$[a-z_{]|["']\s*(select\s[^"']*\sfrom|insert\s+into|update\s+\S+\s+set|delete\s+from)\s[^"']*["']\s*\.\s*\$'''
+exclude = '^\s*(//|#|\*)'
+match = "lower"
+category = "security"
+severity = "high"
+message = "SQL built with string interpolation or concatenation: SQL injection if any part comes from input"
+fix = "use a prepared statement with ? or :name placeholders and bind the values"
+cwe = "CWE-89"
+effort = 30
+explain = "A variable pasted into SQL text, with \".\" or \"$var\" interpolation, lets whoever controls it change the query: dump tables, bypass a login or delete data. Prepared statements (PDO::prepare, mysqli_prepare) send values separately from the SQL, so they can't be misread as code. Interpolating a value that was cast to int, or an allow-listed column name, is a false positive."
+bad = '$rows = mysqli_query($db, "SELECT * FROM users WHERE id = $id");'
+good = '''
+$stmt = $pdo->prepare("SELECT * FROM users WHERE id = ?");
+$stmt->execute([$id]);'''
+
+[[rule]]
+id = "php-unserialize"
+languages = ["PHP"]
+needle = "unserialize"
+pattern = '(^|[^\w>$:])unserialize\s*\('
+exclude = '^\s*(//|#|\*)|allowed_classes.{0,6}false'
+match = "raw"
+category = "security"
+severity = "high"
+message = "unserialize can instantiate any class: object injection when the data comes from input"
+fix = "store JSON (json_decode), or pass ['allowed_classes' => false]"
+cwe = "CWE-502"
+effort = 30
+skip_tests = true
+explain = "unserialize rebuilds objects of any loaded class and runs their __wakeup and __destruct methods, which gadget chains in common libraries turn into file writes or code execution. Data from cookies, forms or a shared cache can be forged. Use json_decode, or at least ['allowed_classes' => false]. Data your own code wrote to storage no one else can touch is a false positive."
+bad = '$cart = unserialize($_COOKIE["cart"]);'
+good = '$cart = json_decode($_COOKIE["cart"], true);'
+
+[[rule]]
+id = "php-include-variable"
+languages = ["PHP"]
+pattern = '(^|[^\w])(include|require)(_once)?\s*\(?\s*(\$|[^;]*\$_(GET|POST|REQUEST|COOKIE|SERVER|FILES))'
+category = "security"
+severity = "medium"
+message = "include/require of a path from a variable: file inclusion if it comes from input"
+fix = "map the input to a fixed list of files, or build the path with basename() inside a known directory"
+cwe = "CWE-98"
+effort = 20
+skip_tests = true
+explain = "include and require execute the file they load as PHP. If the path comes from the request, an attacker can include /etc/passwd, an uploaded file, a log they've written PHP into, or a remote URL when allow_url_include is on. Pick the file from a fixed map. Autoloaders and framework bootstraps that include a computed class path are false positives."
+bad = 'include $_GET["page"] . ".php";'
+good = '''
+$pages = ["home" => "home.php", "about" => "about.php"];
+$file = $pages[$_GET["page"]] ?? "home.php";
+include __DIR__ . "/pages/" . $file;'''
+
+# ---- Crypto, randomness, TLS ----
+
+[[rule]]
+id = "php-weak-password-hash"
+languages = ["PHP"]
+pattern = '''(^|[^\w>$:])(md5|sha1)\s*\(|hash\s*\(\s*["'](md5|sha1)["']'''
+also = ["pass", "pwd", "secret"]
+exclude = '^\s*(//|#|\*)'
+match = "raw"
+category = "security"
+severity = "high"
+message = "Password hashed with MD5/SHA-1: fast hashes are cracked in seconds"
+fix = "use password_hash($password, PASSWORD_DEFAULT) and password_verify()"
+cwe = "CWE-916"
+effort = 20
+explain = "MD5 and SHA-1 are built to be fast, so leaked hashes can be brute-forced at billions of guesses a second, and unsalted ones are in rainbow tables already. password_hash uses bcrypt or argon2 with a salt and a tunable cost. The rule only fires when the line mentions a password or secret; MD5 used as a cache key on such a line is a false positive."
+bad = '$hash = md5($password);'
+good = '$hash = password_hash($password, PASSWORD_DEFAULT);'
+
+[[rule]]
+id = "php-insecure-random"
+languages = ["PHP"]
+pattern = '(^|[^\w>$:])(rand|mt_rand|uniqid|lcg_value|str_shuffle|array_rand)\s*\('
+also = ["token", "secret", "password", "salt", "nonce", "session", "otp", "key", "csrf", "code"]
+category = "security"
+severity = "medium"
+message = "rand/mt_rand/uniqid are predictable"
+fix = "use random_bytes() or random_int() for anything secret"
+cwe = "CWE-338"
+effort = 10
+skip_tests = true
+explain = "rand and mt_rand use a Mersenne Twister whose state can be recovered from a few outputs, and uniqid is just the current time. Tokens, reset codes and session ids made from them can be guessed. random_bytes and random_int read the OS's cryptographic generator. The rule only fires when the line mentions a token, key or similar; shuffling quiz answers is a false positive."
+bad = '$token = md5(uniqid(mt_rand(), true));'
+good = '$token = bin2hex(random_bytes(32));'
+
+[[rule]]
+id = "php-tls-off"
+languages = ["PHP"]
+pattern = '''curlopt_ssl_verify(peer|host)\s*(,|=>)\s*(false|0)([^\w]|$)|["']verify(_peer|_peer_name)?["']\s*=>\s*false'''
+exclude = '^\s*(//|#|\*)'
+match = "lower"
+category = "security"
+severity = "high"
+message = "TLS certificate verification disabled: anyone on the network can impersonate the server"
+fix = "keep verification on; point CURLOPT_CAINFO (or Guzzle's verify) at a CA bundle instead"
+cwe = "CWE-295"
+effort = 10
+skip_tests = true
+explain = "CURLOPT_SSL_VERIFYPEER false, VERIFYHOST 0, Guzzle's 'verify' => false and stream contexts with verify_peer false accept any certificate, so a man-in-the-middle can read and change the traffic, API keys included. If a server uses a private CA, point the client at that CA file. Local development against a throwaway server is the only real false positive."
+bad = 'curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);'
+good = 'curl_setopt($ch, CURLOPT_CAINFO, "/etc/ssl/certs/internal-ca.pem");'
+
+# ---- XSS and variable injection ----
+
+[[rule]]
+id = "php-echo-input"
+languages = ["PHP"]
+needle = "$_"
+pattern = '((^|[^\w])(echo|print)(\s|\()|<\?=)[^;]*\$_(GET|POST|REQUEST|COOKIE|SERVER)'
+exclude = '^\s*(//|#|\*)|htmlspecialchars|htmlentities|intval|\(int\)|json_encode|e\('
+match = "raw"
+category = "security"
+severity = "high"
+message = "Request data echoed without escaping: reflected XSS"
+fix = "escape it: htmlspecialchars($value, ENT_QUOTES, 'UTF-8'), or let your template engine do it"
+cwe = "CWE-79"
+effort = 10
+explain = "Echoing $_GET, $_POST or a cookie straight into HTML lets anyone craft a link that runs script in your users' browsers, steals sessions or rewrites the page. htmlspecialchars with ENT_QUOTES escapes it for HTML. Output that isn't HTML (a JSON or plain-text response with the right Content-Type) is a false positive."
+bad = 'echo "Hello " . $_GET["name"];'
+good = 'echo "Hello " . htmlspecialchars($_GET["name"], ENT_QUOTES, "UTF-8");'
+
+[[rule]]
+id = "php-extract-input"
+languages = ["PHP"]
+needle = "extract"
+pattern = '(^|[^\w>$:])extract\s*\(\s*\$_(GET|POST|REQUEST|COOKIE|FILES|SERVER)'
+category = "security"
+severity = "high"
+message = "extract() on request data lets the caller set or overwrite any local variable"
+fix = "read the fields you need by name: $name = $_POST['name'] ?? ''"
+cwe = "CWE-621"
+effort = 10
+explain = "extract turns every key of the array into a variable, so a request with ?is_admin=1 or ?query=... overwrites the variables your code relies on, like register_globals did. Read each expected field explicitly. extract with EXTR_SKIP on a fixed array is fine, but on request data there's no safe use."
+bad = 'extract($_POST);'
+good = '''
+$name = $_POST["name"] ?? "";
+$email = $_POST["email"] ?? "";'''
+
+# ---- Smells and debt ----
+
+[[rule]]
+id = "php-debug-output"
+languages = ["PHP"]
+pattern = '(^|[^\w>$:])(var_dump|print_r|var_export|dd|dump|debug_zval_dump)\s*\('
+exclude = ',\s*true\s*\)'
+category = "smell"
+severity = "low"
+message = "Debug output left in: it can leak internal data to users"
+fix = "remove it, or log through your logger"
+effort = 2
+skip_tests = true
+per_file = true
+explain = "var_dump, print_r, dd and dump write variables straight into the response, which breaks the page and can expose passwords, tokens or internal paths. They are meant for local debugging. print_r($x, true) and var_export($x, true) return a string instead, and are not flagged."
+bad = 'var_dump($user);'
+good = '$logger->debug("user", ["id" => $user->id]);'
+
+[[rule]]
+id = "php-error-suppression"
+languages = ["PHP"]
+needle = "@"
+pattern = '(^|[^\w@])@\s*(\$|\\?[a-zA-Z_][\w\\]*\s*\()'
+category = "smell"
+severity = "low"
+message = "@ suppresses errors from this expression, hiding failures"
+fix = "check the result (or catch the exception) and handle the failure"
+effort = 5
+skip_tests = true
+per_file = true
+explain = "The @ operator silences every warning the expression raises, so a missing file, a failed connection or a typo in an array key just returns false or null and the code carries on. It's also slow. Check the return value, or convert warnings to exceptions. A call that is followed by an explicit check of its result is a minor false positive."
+bad = '$data = @file_get_contents($path);'
+good = '''
+$data = file_get_contents($path);
+if ($data === false) {
+    throw new RuntimeException("cannot read $path");
+}'''
+
+[[rule]]
+id = "php-empty-catch"
+languages = ["PHP"]
+needle = "catch"
+pattern = 'catch\s*\([^)]*\)\s*\{\s*\}'
+category = "smell"
+severity = "medium"
+message = "Empty catch block swallows errors"
+fix = "handle, log or rethrow the exception"
+effort = 5
+explain = "An empty catch discards the exception, so a failed payment, a lost write or a bug looks like success and surfaces later, far from its cause. Log it, handle it or let it propagate. If ignoring it really is right, say why in a comment inside the block."
+bad = 'try { $mailer->send($msg); } catch (Exception $e) {}'
+good = '''
+try {
+    $mailer->send($msg);
+} catch (TransportException $e) {
+    $logger->warning("mail failed", ["error" => $e->getMessage()]);
+}'''

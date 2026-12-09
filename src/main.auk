@@ -5,6 +5,7 @@
 let USAGE = """
 usage: sift [path] [options]
        sift init <ci|hook|config> [path] [--force]
+       sift explain <rule> [path]
 
 Scans a file or directory (default: .) and reports code quality, code smells,
 tech debt and security issues, with scores, grades and a fix-time estimate.
@@ -14,6 +15,8 @@ output:
   --html <file>            also write an HTML dashboard
   --json <file>            also write a JSON report ("-" for stdout, no text report)
   --sarif <file>           also write SARIF 2.1.0 (GitHub code scanning, editors)
+  --markdown <file>        also write a Markdown summary for pull request comments and CI job
+                           summaries ("-" for stdout; $GITHUB_STEP_SUMMARY is appended to)
   --agent                  JSON on stdout for AI agents and scripts: compact, most severe
                            first, low and above, at most 100 findings, 3 lines of context
   --limit <n>              most findings to list or export (0: all)
@@ -41,6 +44,10 @@ git:
   --history-commits <n>    how many commits --scan-history reads (default 1000)
   --record                 add this run's scores to .sift/history.jsonl (the trend)
 
+speed:
+  --no-cache               analyze every file again instead of reusing unchanged files'
+                           results from .sift/cache (also: cache = false in .sift.toml)
+
 rules and limits:
   --config <file>          read settings from this file instead of the nearest .sift.toml
   --no-config              ignore .sift.toml
@@ -55,8 +62,10 @@ rules and limits:
   --max-file-lines <n>     file length limit (default 500)
   -h, --help               show this help
 
-Suppress a finding with a `sift:ignore` comment on its line, `sift:ignore-next-line`
-on the line before, or `sift:ignore-file` anywhere in the file.
+Suppress findings with a `sift:ignore` comment on their line, `sift:ignore-next-line`
+on the line before, or `sift:ignore-file` anywhere in the file. Name the rules and say why:
+  # sift:ignore py-eval, py-exec -- input is a constant from settings.py
+A comment that hides nothing is reported. `sift explain <rule>` describes a rule.
 """
 
 struct Opts {
@@ -64,6 +73,7 @@ struct Opts {
   html: str,
   json_out: str,
   sarif: str,
+  markdown: str,
   limit: int,
   min_sev: model.Sev,
   fail_on: model.Sev?,
@@ -91,6 +101,7 @@ struct Opts {
   scan_history: bool,
   history_commits: int,
   churn_months: int,
+  cache: bool,
 }
 
 fn int_arg(args: [str], i: int, flag: str): int! {
@@ -112,6 +123,7 @@ fn parse(args: [str], cfg: config.Config): Opts! {
     html: "",
     json_out: "",
     sarif: "",
+    markdown: "",
     limit: 40,
     min_sev: cfg.min else model.Info,
     fail_on: cfg.fail_on,
@@ -139,6 +151,7 @@ fn parse(args: [str], cfg: config.Config): Opts! {
     scan_history: false,
     history_commits: 1000,
     churn_months: cfg.churn_months,
+    cache: cfg.cache,
   }
   var i = 1
   var root_set = false
@@ -157,6 +170,10 @@ fn parse(args: [str], cfg: config.Config): Opts! {
         o.sarif = str_arg(args, i + 1, "--sarif needs a file name")?
         i += 1
       }
+      "--markdown" => {
+        o.markdown = str_arg(args, i + 1, "--markdown needs a file name")?
+        i += 1
+      }
       "--all" => {
         o.limit = 0
         o.limit_set = true
@@ -172,6 +189,7 @@ fn parse(args: [str], cfg: config.Config): Opts! {
       "--record" => o.record = true
       "--scan-history" => o.scan_history = true
       "--no-config" => o.no_config = true
+      "--no-cache" => o.cache = false
       "--no-baseline" => o.baseline = ""
       "--history-commits" => {
         o.history_commits = int_arg(args, i + 1, a)?
@@ -293,12 +311,32 @@ fn settings(pre: Opts, abs: str): config.Config! uses fs {
 
 fn inside(path: str, base: str): str? = scan.inside(path, base)
 
+/// `sift explain <rule> [path]`: a rule's documentation. The path (default .) decides which
+/// project extensions are loaded, so a project's own rules can be explained too.
+fn explain_cmd(args: [str]): int! uses fs, env, proc {
+  let id = args.get(2) else { return fail("usage: sift explain <rule> [path]  (sift --list shows every rule)") }
+  let root = args.get(3) else "."
+  let reg = ext.load(ext.discover(absolute(root), [], true))
+  match explain.lookup(id, reg) {
+    some(i) => {
+      term.println(explain.text(i))
+      0
+    }
+    none => {
+      let near = explain.similar(id, reg)
+      let hint = if near.len() > 0 { "; did you mean {near.join(", ")}?" } else { " (sift --list shows every rule)" }
+      fail("no rule `{id}`{hint}")
+    }
+  }
+}
+
 fn main(args: [str]): int! uses fs, env, proc, time {
   if args.contains("-h") || args.contains("--help") {
     print(USAGE)
     return 0
   }
   if args.get(1) == some("init") { return init.run(args[2..args.len()], p => absolute(p)) }
+  if args.get(1) == some("explain") { return explain_cmd(args) }
 
   // The command line once to find the project, then again on top of its settings.
   let pre = parse(args, config.DEFAULT)?
@@ -320,8 +358,13 @@ fn main(args: [str]): int! uses fs, env, proc, time {
     ignore: cfg.ignore,
     disable: cfg.disable,
     severity: cfg.severity,
+    require_reason: cfg.require_reason,
+    cache: o.cache && is_dir,
   }
-  let an = scan.analyze(o.root, abs, reg, st)
+  let cache_key = if st.cache { cache.key(reg, o.limits) } else { "" }
+  let prev = if st.cache { cache.load(abs, cache_key) } else { {} }
+  let an = scan.analyze(o.root, abs, reg, st, prev)
+  if st.cache { cache.save(abs, cache_key, an.cache) }
   let srcs = an.srcs
   var findings = an.findings
   let nfuncs = an.nfuncs
@@ -520,21 +563,43 @@ fn main(args: [str]): int! uses fs, env, proc, time {
     redact: !o.show_secrets,
     all_files: true,
   }
-  let render = (opts: export.Options) => export.render(
+  let input = export.Input {
     summary,
-    out,
+    findings: out,
     srcs,
     funcs_per_file,
-    ext.cwes(reg),
-    reg.files,
+    cwes: ext.cwes(reg),
+    ext_files: reg.files,
     blames,
     repo_url,
-    id_of,
-    scope_text,
-    trend,
-    opts,
-  )
+    ids: id_of,
+    scope: scope_text,
+    history: trend,
+    suppressions: an.suppressions,
+    docs: explain.docs_for(out, reg),
+  }
+  let render = (opts: export.Options) => export.render(input, opts)
   let extra = report.Extra { scope: scope_text, trend, brief: o.brief }
+  let md_text = if o.markdown == "" {
+    ""
+  } else {
+    mdreport.render(mdreport.Input {
+      summary,
+      findings: out,
+      ids: id_of,
+      scope: scope_text,
+      trend,
+      repo_url,
+      sha: match top {
+        some(t) => env.get("GITHUB_SHA") else (proc.run("git", ["-C", t, "rev-parse", "HEAD"]) else "").trim()
+        none => ""
+      },
+      paths: repo_path,
+      docs: input.docs,
+      limit: if o.limit_set && o.limit > 0 { o.limit } else { 50 },
+      fail_on: o.fail_on,
+    })
+  }
 
   if o.agent {
     print(
@@ -549,6 +614,8 @@ fn main(args: [str]): int! uses fs, env, proc, time {
     )
   } else if o.json_out == "-" {
     print(render(to_file))
+  } else if o.markdown == "-" {
+    print(md_text)
   } else {
     if o.limit >= 0 {
       term.println(report.text(summary, out, o.limit, o.min_sev, blames, extra))
@@ -560,16 +627,34 @@ fn main(args: [str]): int! uses fs, env, proc, time {
       term.println(term.gray("JSON report: {o.json_out}"))
     }
   }
-  let quiet_files = o.json_out == "-" || o.agent || o.brief
+  let quiet_files = o.json_out == "-" || o.markdown == "-" || o.agent || o.brief
+  if o.markdown != "" && o.markdown != "-" {
+    // A job summary file is shared by every step: add to it.
+    if env.get("GITHUB_STEP_SUMMARY") == some(o.markdown) && fs.exists(o.markdown) {
+      fs.append(o.markdown, md_text)?
+    } else {
+      fs.write(o.markdown, md_text)?
+    }
+    if !quiet_files { term.println(term.gray("Markdown: {o.markdown}")) }
+  }
   if o.html != "" {
     fs.write(o.html, htmlreport.render(render(full)))?
     if !quiet_files { term.println(term.gray("HTML dashboard: {o.html}")) }
   }
   if o.sarif != "" {
     let paths = if top is some(_) { repo_path } else { {} }
+    var help: {str: str} = {}
+    for k, d in input.docs { help[k] = d.help }
     fs.write(
       o.sarif,
-      sarif.render(sarif.Input { findings: out, ids: id_of, cwes: ext.cwes(reg), paths, blames }),
+      sarif.render(sarif.Input {
+        findings: out,
+        ids: id_of,
+        cwes: ext.cwes(reg),
+        paths,
+        blames,
+        help,
+      }),
     )?
     if !quiet_files { term.println(term.gray("SARIF: {o.sarif}")) }
   }

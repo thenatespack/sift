@@ -33,6 +33,9 @@ fix = "run the program directly with exec.Command(name, args...)"
 cwe = "CWE-78"
 effort = 20
 skip_tests = true
+explain = "Running sh -c (or bash, cmd.exe, PowerShell) hands the whole string to a shell, so quotes, ; and $(...) in any value from input run extra commands. exec.Command with the program and its arguments as separate strings never involves a shell. A shell command built only from constants is a false positive."
+bad = 'out, err := exec.Command("sh", "-c", "ping -c 1 "+host).Output()'
+good = 'out, err := exec.Command("ping", "-c", "1", host).Output()'
 
 [[rule]]
 id = "go-sql-sprintf"
@@ -45,6 +48,9 @@ message = "SQL built with fmt.Sprintf"
 fix = "use placeholders ($1 or ?) and pass the values as arguments"
 cwe = "CWE-89"
 effort = 30
+explain = "fmt.Sprintf pastes values into the SQL text, so a value containing a quote can rewrite the query: read other rows, skip a WHERE, or drop a table. database/sql placeholders ($1 for Postgres, ? for MySQL and SQLite) send the values separately. Formatting in a constant or an allow-listed column or table name is a false positive."
+bad = "rows, err := db.Query(fmt.Sprintf(\"SELECT * FROM users WHERE name = '%s'\", name))"
+good = 'rows, err := db.Query("SELECT * FROM users WHERE name = $1", name)'
 
 [[rule]]
 id = "go-tls-off"
@@ -58,6 +64,9 @@ fix = "remove InsecureSkipVerify; trust a private CA through RootCAs instead"
 cwe = "CWE-295"
 effort = 10
 skip_tests = true
+explain = "InsecureSkipVerify accepts any certificate for any host, so anyone on the network path can impersonate the server and read or change the traffic, credentials included. To trust an internal CA, add it to a cert pool and set RootCAs. Tests against httptest servers are excluded; other dev-only code is the only real false positive."
+bad = 'cfg := &tls.Config{InsecureSkipVerify: true}'
+good = 'cfg := &tls.Config{RootCAs: internalCAs}'
 
 [[rule]]
 id = "go-weak-hash"
@@ -69,6 +78,9 @@ message = "MD5/SHA-1 are broken for security use"
 fix = "use crypto/sha256, or bcrypt/argon2 for passwords"
 cwe = "CWE-328"
 effort = 10
+explain = "MD5 and SHA-1 collisions are cheap to produce, and both are far too fast for password hashing. Use SHA-256 for integrity, HMAC for signatures and bcrypt or argon2 for passwords. Checksums for caching or deduplication, or a protocol that mandates MD5, are false positives."
+bad = 'sum := md5.Sum(data)'
+good = 'sum := sha256.Sum256(data)'
 
 [[rule]]
 id = "go-insecure-random"
@@ -84,6 +96,9 @@ fix = "use crypto/rand for anything secret"
 cwe = "CWE-338"
 effort = 10
 skip_tests = true
+explain = "math/rand is a deterministic generator (seeded from a fixed or guessable value before Go 1.20), so tokens, keys and codes made with it can be predicted. crypto/rand reads the OS's cryptographic source. The rule only fires when the line mentions a token, key or similar; jitter, sampling and shuffling are false positives."
+bad = 'token := rand.Intn(1000000)'
+good = 'if _, err := crand.Read(token); err != nil { return err }'
 
 [[rule]]
 id = "go-unsafe"
@@ -97,6 +112,9 @@ fix = "keep it small, documented and covered by tests"
 cwe = "CWE-119"
 effort = 15
 skip_tests = true
+explain = "The unsafe package turns off Go's type and memory safety: a wrong size, alignment or lifetime corrupts memory without any error, and the code may break with a new Go version. Keep each use small, documented and tested. Well-reviewed conversions in performance-critical code are acceptable."
+bad = 'h := (*header)(unsafe.Pointer(&buf[0]))'
+good = 'h, err := parseHeader(buf)'
 
 [[rule]]
 id = "go-ignored-error"
@@ -108,6 +126,12 @@ message = "Error discarded with _"
 fix = "handle it, or comment why it can't fail"
 effort = 5
 skip_tests = true
+explain = "Assigning an error to _ throws it away, so a failed write, close or parse looks like success and the program carries on with bad data. Handle it or return it. Errors that genuinely can't happen (writing to a bytes.Buffer) are false positives; say so in a comment."
+bad = '_ = os.Remove(path)'
+good = '''
+if err := os.Remove(path); err != nil {
+	return err
+}'''
 
 [[rule]]
 id = "go-panic"
@@ -120,6 +144,9 @@ message = "panic in library or service code takes the program down"
 fix = "return an error"
 effort = 5
 skip_tests = true
+explain = "A panic in a library or a request handler takes the whole process down unless something recovers it, and callers can't handle it like an error. Return an error instead. Panics for programmer errors that can't happen (an impossible switch case) or in main during startup are fine."
+bad = 'panic("config missing")'
+good = 'return errors.New("config missing")'
 
 [[rule]]
 id = "go-nolint"
@@ -132,3 +159,6 @@ severity = "info"
 message = "Linter warning suppressed"
 fix = "fix the warning, or name the linter and say why"
 effort = 2
+explain = "A //nolint comment hides a linter warning that someone decided not to fix. Without a linter name it silences every linter on that line, and without a reason no one can tell later whether it's still needed. Name the linter and say why: //nolint:errcheck // closed by the caller."
+bad = 'x := compute() //nolint'
+good = 'x := compute()'

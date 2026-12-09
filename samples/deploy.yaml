@@ -1,0 +1,28 @@
+# Deliberately bad Kubernetes manifest for Sift's samples.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+spec:
+  template:
+    spec:
+      hostNetwork: true
+      hostPID: true
+      containers:
+        - name: api
+          image: acme/api:latest
+          securityContext:
+            privileged: true
+            allowPrivilegeEscalation: true
+            runAsUser: 0
+            capabilities:
+              add: ["SYS_ADMIN"]
+          volumeMounts:
+            - name: docker
+              mountPath: /var/run/docker.sock
+        - name: sidecar
+          image: busybox
+      volumes:
+        - name: docker
+          hostPath:
+            path: /var/run/docker.sock

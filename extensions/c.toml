@@ -31,6 +31,9 @@ message = "gets() can't limit its input: a guaranteed buffer overflow"
 fix = "use fgets(buf, sizeof buf, stdin)"
 cwe = "CWE-242"
 effort = 15
+explain = "gets reads a line of any length into a fixed buffer, so any input longer than the buffer overwrites the stack. There is no safe way to call it, and it was removed in C11. fgets takes the buffer size."
+bad = 'gets(buf);'
+good = 'fgets(buf, sizeof buf, stdin);'
 
 [[rule]]
 id = "c-strcpy"
@@ -42,6 +45,9 @@ message = "Unbounded string copy can overflow the destination buffer"
 fix = "use snprintf or strlcpy/strlcat with the buffer size (std::string in C++)"
 cwe = "CWE-120"
 effort = 15
+explain = "strcpy and strcat copy until the source's NUL with no idea how big the destination is, so a long input overflows it, the classic route to code execution. Use snprintf or strlcpy/strlcat with the destination size, or std::string in C++. A copy from a constant into a buffer that's provably big enough is a false positive."
+bad = 'strcpy(dst, src);'
+good = 'snprintf(dst, sizeof dst, "%s", src);'
 
 [[rule]]
 id = "c-sprintf"
@@ -54,6 +60,9 @@ message = "sprintf doesn't know the buffer size and can overflow it"
 fix = "use snprintf(buf, sizeof buf, ...)"
 cwe = "CWE-120"
 effort = 10
+explain = "sprintf writes as many bytes as the formatted result needs, whatever the buffer's size, so long arguments overflow it. snprintf takes the size and truncates instead; check its return value if truncation matters. Formats whose maximum length is fixed and fits are false positives."
+bad = 'sprintf(path, "%s/%s", dir, name);'
+good = 'snprintf(path, sizeof path, "%s/%s", dir, name);'
 
 [[rule]]
 id = "c-scanf-string"
@@ -67,6 +76,9 @@ message = "scanf %s reads an unlimited string into a fixed buffer"
 fix = "give a width, e.g. %63s for a 64-byte buffer, or use fgets"
 cwe = "CWE-120"
 effort = 10
+explain = "%s in scanf reads a word of any length, overflowing the destination when the input is longer. Give a width one less than the buffer size (%63s for 64 bytes) or read lines with fgets. There's no false positive unless the input is fully trusted."
+bad = 'scanf("%s", name);'
+good = 'scanf("%63s", name);'
 
 [[rule]]
 id = "c-format-string"
@@ -78,6 +90,9 @@ message = "Format string comes from a variable; a % in it reads or writes memory
 fix = "print it with a literal format: printf(\"%s\", s)"
 cwe = "CWE-134"
 effort = 10
+explain = "Passing a variable as the format string means any % sequences in it are interpreted: %s and %x read the stack, %n writes to memory. If the string can come from input, that's an exploitable bug. Print it with a literal format, printf(\"%s\", s). A variable that always points at a constant format is a false positive."
+bad = 'printf(msg);'
+good = 'printf("%s", msg);'
 
 [[rule]]
 id = "c-strncpy"
@@ -90,6 +105,9 @@ message = "strncpy doesn't NUL-terminate when it truncates"
 fix = "use strlcpy or snprintf, or terminate the buffer explicitly"
 cwe = "CWE-170"
 effort = 5
+explain = "strncpy doesn't add a NUL when the source is as long as the limit, leaving an unterminated string that later reads run past, and it zero-fills the rest of the buffer. strlcpy or snprintf always terminate. Code that terminates the buffer explicitly right after is a false positive."
+bad = 'strncpy(dst, src, sizeof dst);'
+good = 'strlcpy(dst, src, sizeof dst);'
 
 [[rule]]
 id = "c-alloca"
@@ -102,6 +120,9 @@ message = "alloca can overflow the stack with no way to detect it"
 fix = "use malloc, or a fixed-size buffer with a checked length"
 cwe = "CWE-770"
 effort = 10
+explain = "alloca grows the stack by any size with no failure value, so a large or attacker-controlled size silently runs past the stack and into other memory. Use malloc and check the result, or a fixed buffer with a length check. Small, bounded sizes are a false positive."
+bad = 'char *buf = alloca(len);'
+good = 'char *buf = malloc(len);'
 
 # ---- Injection, crypto, files ----
 
@@ -116,6 +137,9 @@ fix = "use posix_spawn or execv with an argument array"
 cwe = "CWE-78"
 effort = 20
 skip_tests = true
+explain = "system and popen run their string through /bin/sh, so any quote, ; or $(...) in a value built from input runs as a command. posix_spawn or fork plus execv take an argument array and skip the shell. A fixed command with no outside input is a false positive."
+bad = 'system(cmd);'
+good = 'posix_spawnp(&pid, "ping", NULL, NULL, argv, environ);'
 
 [[rule]]
 id = "c-exec-shell"
@@ -130,6 +154,9 @@ fix = "exec the program directly with an argument array"
 cwe = "CWE-78"
 effort = 20
 skip_tests = true
+explain = "exec'ing /bin/sh -c with a built command string brings back all the injection risks of system(): shell syntax in an argument runs as commands. Exec the program directly with an argument array. A shell running a fixed script is a false positive."
+bad = 'execl("/bin/sh", "sh", "-c", cmd, NULL);'
+good = 'execvp("ping", argv);'
 
 [[rule]]
 id = "c-insecure-random"
@@ -143,6 +170,9 @@ fix = "use getrandom(), arc4random_buf() or your crypto library's RNG"
 cwe = "CWE-338"
 effort = 10
 skip_tests = true
+explain = "rand, random and the drand48 family are predictable: their state is small and they're often seeded with the time, so keys, IVs, tokens and session ids made with them can be guessed. Use getrandom(), arc4random_buf() or your crypto library's generator. The rule only fires when the line mentions a key, token or similar."
+bad = 'int token = rand();'
+good = 'arc4random_buf(token, sizeof token);'
 
 [[rule]]
 id = "c-weak-hash"
@@ -154,6 +184,9 @@ message = "MD5/SHA-1 are broken for security use"
 fix = "use SHA-256, or a password hash (argon2/bcrypt/scrypt)"
 cwe = "CWE-328"
 effort = 10
+explain = "MD5 and SHA-1 collisions are cheap to produce, and both are far too fast for password hashing. Use SHA-256 for integrity, HMAC for signatures and a password hash (argon2, bcrypt, scrypt) for passwords. Non-security checksums are false positives."
+bad = 'MD5(data, len, digest);'
+good = 'SHA256(data, len, digest);'
 
 [[rule]]
 id = "c-tls-off"
@@ -166,6 +199,9 @@ fix = "verify peers; trust a private CA explicitly if you need one"
 cwe = "CWE-295"
 effort = 10
 skip_tests = true
+explain = "SSL_VERIFY_NONE and CURLOPT_SSL_VERIFYPEER/VERIFYHOST set to 0 accept any certificate, so anyone on the network path can impersonate the server and read or change the traffic. Point the library at the right CA bundle instead. Code that only runs against a local test server is the only false positive."
+bad = 'curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);'
+good = 'curl_easy_setopt(curl, CURLOPT_CAINFO, "/etc/ssl/internal-ca.pem");'
 
 [[rule]]
 id = "c-temp-file"
@@ -177,6 +213,9 @@ message = "Predictable temp file name: another process can create it first"
 fix = "use mkstemp()"
 cwe = "CWE-377"
 effort = 10
+explain = "tmpnam, tempnam and mktemp only return a name; between that and opening the file, another process can create it, often as a symlink to a file you'll then overwrite. mkstemp creates and opens the file atomically. There's no false positive in code that runs on shared machines."
+bad = 'char *name = tmpnam(NULL);'
+good = 'int fd = mkstemp(template);'
 
 # ---- Smells and debt ----
 
@@ -189,6 +228,9 @@ severity = "low"
 message = "atoi and friends can't report bad input or overflow"
 fix = "use strtol/strtod and check errno and the end pointer"
 effort = 5
+explain = "atoi and friends return 0 for invalid input and have undefined behavior on overflow, so \"abc\", \"\" and \"0\" all look alike. strtol and strtod report where parsing stopped and set errno on overflow. Values that were already validated are a false positive."
+bad = 'int port = atoi(argv[1]);'
+good = 'long port = strtol(argv[1], &end, 10);'
 
 [[rule]]
 id = "c-strtok"
@@ -200,6 +242,9 @@ severity = "low"
 message = "strtok keeps hidden global state and isn't thread-safe"
 fix = "use strtok_r (strsep, or std::string_view in C++)"
 effort = 5
+explain = "strtok keeps its position in hidden static state, so nested loops or two threads tokenizing at once corrupt each other's results. strtok_r (or strsep) keeps the state in a variable you pass. Single-threaded code that never nests calls is a false positive."
+bad = 'char *tok = strtok(line, ",");'
+good = 'char *tok = strtok_r(line, ",", &save);'
 
 [[rule]]
 id = "c-suppression"
@@ -211,3 +256,6 @@ severity = "info"
 message = "Compiler or linter warning suppressed"
 fix = "fix the warning, or keep the suppression narrow and say why"
 effort = 2
+explain = "A diagnostic pragma or NOLINT hides a warning someone decided not to fix; a pragma without push/pop silences it for the rest of the file. Keep suppressions narrow and say why. Warnings from third-party headers you can't change are a legitimate reason."
+bad = '#pragma GCC diagnostic ignored "-Wformat"'
+good = 'printf("%s", msg);'

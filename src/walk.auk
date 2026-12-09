@@ -44,7 +44,9 @@ fn claims(e: str, path: str, base: str, lower: str): bool {
   if e.contains("/") {
     glob.tail_matches(e, path)
   } else if e.contains("*") || e.contains("?") {
-    glob.matches(el, lower)
+    // A capitalized pattern (`Dockerfile.*`) names a file by convention, so its case counts:
+    // it must not claim `dockerfile.toml`. An all-lowercase one (`*.dockerfile`) ignores case.
+    if e == el { glob.matches(el, lower) } else { glob.matches(e, base) }
   } else {
     lower == el || (e.starts_with(".") && lower.ends_with(el))
   }
@@ -162,6 +164,13 @@ pub fn from_text(path: str, display: str, text: str, specs: [model.LangSpec]): m
 }
 
 /// Whether a path names a test file by the usual conventions.
+test "capitalized name patterns are case-sensitive" {
+  let langs = ext.builtin().langs
+  assert lang_of("Dockerfile.dev", langs)?.name() == some("Dockerfile")
+  assert lang_of("app.dockerfile", langs)?.name() == some("Dockerfile")
+  assert !(lang_of("extensions/dockerfile.toml", langs)?.name() == some("Dockerfile"))
+}
+
 pub fn is_test_path(path: str): bool {
   let p = path.lower()
   let base = p.split("/").last() else p

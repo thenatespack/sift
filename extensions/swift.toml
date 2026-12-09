@@ -29,6 +29,9 @@ message = "try! crashes the app when the call throws"
 fix = "handle the error with do/catch, or use try? when failure is expected"
 effort = 10
 skip_tests = true
+explain = "try! crashes the app if the call throws, turning a recoverable error (a missing file, bad JSON, no network) into a crash report. Handle it with do/catch, or use try? where nil is an acceptable outcome. Calls that can only fail through a programmer error, like decoding a bundled resource, are acceptable."
+bad = 'let data = try! Data(contentsOf: url)'
+good = 'let data = try? Data(contentsOf: url)'
 
 [[rule]]
 id = "swift-force-unwrap"
@@ -43,6 +46,9 @@ fix = "unwrap with if let, guard let or ??"
 effort = 5
 skip_tests = true
 per_file = true
+explain = "A force unwrap crashes the app when the value is nil, often in a situation nobody tested. Unwrap with if let, guard let or ?? and handle the missing case. Outlets and values that are nil only through a programmer error are acceptable, which is why this is reported once per file."
+bad = 'let id = user.id!'
+good = 'guard let id = user.id else { return }'
 
 [[rule]]
 id = "swift-force-cast"
@@ -55,6 +61,9 @@ message = "as! crashes the app when the cast fails"
 fix = "cast with as? and handle nil"
 effort = 5
 skip_tests = true
+explain = "as! crashes the app when the cast fails, for example when a server returns a different JSON type or a cell identifier is reused. Cast with as? and handle the nil case. Casts guaranteed by the type system or a registered identifier are acceptable."
+bad = 'let cell = view as! UITableViewCell'
+good = 'guard let cell = view as? UITableViewCell else { return }'
 
 [[rule]]
 id = "swift-fatal-error"
@@ -67,6 +76,9 @@ message = "fatalError crashes the app in release builds too"
 fix = "throw an error, or use assertionFailure for programmer mistakes caught in debug builds"
 effort = 10
 skip_tests = true
+explain = "fatalError stops the app in release builds as well as debug ones, so any path that reaches it crashes for users. Throw an error the caller can handle, or use assertionFailure for programmer mistakes you want to catch in debug builds. Required init(coder:) stubs that are never called are the common false positive."
+bad = 'fatalError("unexpected state")'
+good = 'throw SyncError.unexpectedState'
 
 [[rule]]
 id = "swift-unsafe-bitcast"
@@ -78,6 +90,9 @@ severity = "medium"
 message = "unsafeBitCast reinterprets memory with no checks; a size or layout mismatch is undefined behavior"
 fix = "use a safe conversion, or withMemoryRebound with a comment explaining why it's sound"
 effort = 15
+explain = "unsafeBitCast reinterprets a value's bits as another type with no checks beyond size; a layout mismatch is undefined behavior and can break with a compiler update. Use a real conversion, or withMemoryRebound with a comment explaining why it's sound. Bridging C function pointers is a legitimate use."
+bad = 'let callback = unsafeBitCast(pointer, to: Callback.self)'
+good = 'let address = Int(bitPattern: pointer)'
 
 [[rule]]
 id = "swift-unsafe-pointer"
@@ -90,6 +105,9 @@ message = "Unsafe pointer: no bounds or lifetime checks"
 fix = "keep it inside a small, documented wrapper"
 effort = 10
 per_file = true
+explain = "Unsafe pointers have no bounds checks and don't keep their memory alive, so an off-by-one or a pointer that outlives its buffer corrupts memory silently. Keep them in a small, documented wrapper, ideally inside withUnsafe... closures. C interop and performance-critical code are legitimate uses, so this is informational."
+bad = 'let p = UnsafeMutablePointer<Int>.allocate(capacity: 4)'
+good = 'var values = [Int](repeating: 0, count: 4)'
 
 [[rule]]
 id = "swift-weak-hash"
@@ -101,6 +119,9 @@ message = "MD5 and SHA-1 are broken for security use"
 fix = "use SHA256 from CryptoKit (or HMAC for message authentication)"
 cwe = "CWE-328"
 effort = 15
+explain = "MD5 and SHA-1 collisions are cheap to produce, and both are far too fast for password hashing. CryptoKit's SHA256 covers integrity, HMAC covers signing, and passwords need a slow KDF. Non-security checksums are false positives; CryptoKit marks these Insecure for a reason."
+bad = 'let digest = Insecure.MD5.hash(data: data)'
+good = 'let digest = SHA256.hash(data: data)'
 
 [[rule]]
 id = "swift-trust-all"
@@ -114,6 +135,9 @@ fix = "evaluate the trust with SecTrustEvaluateWithError (or pin certificates) b
 cwe = "CWE-295"
 effort = 30
 skip_tests = true
+explain = "Answering an authentication challenge with URLCredential(trust:) without evaluating the trust first accepts any certificate, so anyone on the network can impersonate the server. Evaluate it with SecTrustEvaluateWithError (or pin), or just use .performDefaultHandling. Code that evaluates the trust on the lines just above is a false positive."
+bad = 'completionHandler(.useCredential, URLCredential(trust: challenge.protectionSpace.serverTrust!))'
+good = 'completionHandler(.performDefaultHandling, nil)'
 
 [[rule]]
 id = "swift-userdefaults-secret"
@@ -127,6 +151,9 @@ message = "Secret stored in UserDefaults, which is a plain-text file on the devi
 fix = "store it in the Keychain"
 cwe = "CWE-312"
 effort = 30
+explain = "UserDefaults is a plain-text plist in the app's container, included in unencrypted backups and readable on a jailbroken device. Tokens and passwords belong in the Keychain. The rule matches on names like token or password; a non-secret value with such a name (a flag like hasSeenPasswordTip) is a false positive."
+bad = 'UserDefaults.standard.set(token, forKey: "authToken")'
+good = 'try keychain.set(token, key: "authToken")'
 
 [[rule]]
 id = "swift-sql-interpolation"
@@ -140,6 +167,9 @@ message = "SQL built with string interpolation: SQL injection if any part comes 
 fix = "use ? placeholders with sqlite3_bind_*"
 cwe = "CWE-89"
 effort = 30
+explain = "String interpolation pastes values into the SQL text, so a value with a quote can rewrite the query. Prepare the statement with ? placeholders and bind values with sqlite3_bind_*. Interpolating a constant or an allow-listed column name is a false positive."
+bad = 'sqlite3_exec(db, "DELETE FROM notes WHERE id = \(id)", nil, nil, nil)'
+good = 'sqlite3_prepare_v2(db, "DELETE FROM notes WHERE id = ?", -1, &stmt, nil)'
 
 [[rule]]
 id = "swift-js-interpolation"
@@ -153,11 +183,14 @@ message = "JavaScript built with string interpolation: script injection if any p
 fix = "pass values with callAsyncJavaScript(arguments:) instead"
 cwe = "CWE-94"
 effort = 20
+explain = "Interpolating values into a JavaScript string for evaluateJavaScript lets a value containing a quote break out and run its own script in the web view, with access to its cookies and message handlers. callAsyncJavaScript passes values as arguments instead. Interpolating constants or JSON-encoded values is a false positive."
+bad = "webView.evaluateJavaScript(\"showName('\\(name)')\")"
+good = 'try await webView.callAsyncJavaScript("showName(name)", arguments: ["name": name], contentFrame: nil, contentWorld: .page)'
 
 [[rule]]
 id = "swift-print"
 languages = ["Swift"]
-pattern = '^(print|debugPrint|dump|NSLog)\s*\('
+pattern = '^\s*(print|debugPrint|dump|NSLog)\s*\('
 category = "smell"
 severity = "low"
 message = "Console output left in; NSLog also lands in the device log"
@@ -165,6 +198,15 @@ fix = "use os.Logger with a privacy level"
 effort = 2
 skip_tests = true
 per_file = true
+explain = "print and NSLog write to the console with no privacy level; NSLog output also lands in the device log, where other tools can read it. os.Logger has levels and redacts dynamic values by default. Command-line tools and scripts are false positives."
+bad = '''
+func load() {
+    print("loaded \(items.count) items")
+}'''
+good = '''
+func load() {
+    logger.info("loaded \(items.count) items")
+}'''
 
 [[rule]]
 id = "swift-empty-catch"
@@ -176,6 +218,9 @@ severity = "low"
 message = "Empty catch: the error disappears"
 fix = "log it, handle it, or let it propagate"
 effort = 10
+explain = "An empty catch discards the error, so failures look like success and surface later, far from their cause. Log it, handle it, or let it propagate with throws. If ignoring it really is right, say why in a comment, or use try? to make the intent explicit."
+bad = 'do { try save() } catch { }'
+good = 'do { try save() } catch { logger.error("save failed: \(error)") }'
 
 [[rule]]
 id = "swift-lint-disable"
@@ -188,3 +233,6 @@ severity = "info"
 message = "SwiftLint rule switched off"
 fix = "fix the warning, or say why it doesn't apply"
 effort = 5
+explain = "swiftlint:disable hides warnings someone decided not to fix, and without a matching enable it switches the rule off for the rest of the file. Prefer swiftlint:disable:next on a single line, with a reason."
+bad = '// swiftlint:disable force_cast'
+good = 'let cell = view as? Cell'

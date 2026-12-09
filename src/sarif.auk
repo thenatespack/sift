@@ -37,6 +37,7 @@ pub struct Input {
   cwes: {str: str},   // rule -> CWE, from extensions (built-ins come from rules.cwe)
   paths: {str: str},  // display path -> path from the repository's top
   blames: {str: blame.Blame},
+  help: {str: str},   // rule -> Markdown documentation (sift explain)
 }
 
 pub fn render(i: Input): str {
@@ -67,6 +68,10 @@ pub fn render(i: Input): str {
       ("defaultConfiguration", obj([("level", s(level(f.sev)))])),
       ("properties", obj(props)),
     ]
+    match i.help.get(id) {
+      some(md) => fields.push(("help", obj([("text", s(md)), ("markdown", s(md))])))
+      none => {}
+    }
     if cwe.starts_with("CWE-") {
       fields.push(("helpUri", s("https://cwe.mitre.org/data/definitions/{cwe[4..cwe.len()]}.html")))
     }
@@ -156,6 +161,7 @@ test "sarif shape" {
     cwes: {},
     paths: {"src/app.py": "svc/src/app.py"},
     blames: {},
+    help: {"py-eval": "**eval() runs arbitrary code**"},
   })
   let v = json.parse(out)?
   let txt = json.str(v)
@@ -164,4 +170,5 @@ test "sarif shape" {
   assert txt.contains("py-eval-1234abcd")
   assert txt.contains("\"security-severity\":\"8.0\"")
   assert txt.contains("external/cwe/cwe-95")
+  assert txt.contains("eval() runs arbitrary code**")
 }

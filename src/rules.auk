@@ -25,6 +25,9 @@ pub struct Rule {
   code_line: bool,   // raw rule, but only on lines with real code (not comments or docstrings)
   justified: str,    // a comment containing this on the line or the 3 above excuses it
   cwe: str,          // CWE id for extension rules (built-ins use cwe() below)
+  doc: str,          // `sift explain`: why it matters (built-ins use docs.auk)
+  bad: str,          // an example that fires
+  good: str,         // the same code fixed
 }
 
 pub struct Compiled { rule: Rule, re: regex.Regex, not_re: regex.Regex? }
@@ -101,6 +104,9 @@ fn r(
   code_line: false,
   justified: "",
   cwe: "",
+  doc: "",
+  bad: "",
+  good: "",
 }
 
 fn raw(x: Rule): Rule = Rule { raw: true, ..x }

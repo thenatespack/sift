@@ -28,6 +28,9 @@ severity = "medium"
 message = "Large per-thread array: likely spills registers to slow device memory and lowers occupancy"
 fix = "shrink it, tile the work, or move shared data to threadgroup memory"
 effort = 30
+explain = "Each GPU thread has a small register budget; a large per-thread array spills to device memory, which is many times slower, and lowers how many threads can run at once. Shrink it, tile the work, or put shared data in threadgroup memory. Small fixed-size arrays the compiler keeps in registers are fine."
+bad = 'float samples[1024];'
+good = 'threadgroup float samples[1024];'
 
 [[rule]]
 id = "metal-barrier-no-memory"
@@ -39,6 +42,9 @@ severity = "low"
 message = "Barrier with mem_none syncs execution but not memory: threadgroup writes may not be visible yet"
 fix = "use mem_flags::mem_threadgroup (or mem_device) if threads read each other's writes"
 effort = 10
+explain = "A barrier with mem_none makes threads wait for each other but doesn't make their memory writes visible, so a thread can still read stale threadgroup data after it. Use mem_threadgroup (or mem_device) when threads read each other's writes. Barriers that only synchronize execution on purpose are false positives."
+bad = 'threadgroup_barrier(mem_flags::mem_none);'
+good = 'threadgroup_barrier(mem_flags::mem_threadgroup);'
 
 [[rule]]
 id = "metal-discard"
@@ -50,6 +56,9 @@ severity = "info"
 message = "discard_fragment disables early depth testing for this shader"
 fix = "prefer alpha blending or [[early_fragment_tests]] where the logic allows"
 effort = 15
+explain = "discard_fragment makes the GPU run the fragment shader before depth testing for that draw, disabling early-Z rejection and costing fill rate, especially on tile-based Apple GPUs. Prefer alpha blending, or alpha-to-coverage, where the effect allows. Alpha-tested foliage and cutouts sometimes really need it."
+bad = 'if (color.a < 0.5) discard_fragment();'
+good = 'return float4(color.rgb * color.a, color.a);'
 
 [[rule]]
 id = "metal-as-type"
@@ -62,6 +71,9 @@ message = "as_type reinterprets bits; both types must have the same size"
 fix = "make sure the sizes match, and document the intent"
 effort = 5
 per_file = true
+explain = "as_type reinterprets a value's bits as another type, which is only defined when both have the same size; it's easy to confuse with a value conversion. Make sure the sizes match and comment the intent. Deliberate bit tricks (packing, float-to-int ordering) are legitimate."
+bad = 'uint bits = as_type<uint>(value);'
+good = 'uint level = uint(value);'
 
 [[rule]]
 id = "metal-debug-print"
@@ -72,6 +84,9 @@ severity = "low"
 message = "Shader logging left in: costs performance and needs logging enabled in the pipeline"
 fix = "remove it, or guard it with a debug-only macro"
 effort = 2
+explain = "Shader logging (os_log in Metal 3.2+) adds work to every invocation and needs logging enabled on the pipeline and device; left in, it slows the shader or does nothing. Remove it, or wrap it in a debug-only macro."
+bad = 'os_log_default.log("tid %u", tid);'
+good = 'out[tid] = value;'
 
 [[rule]]
 id = "metal-double"
@@ -83,6 +98,9 @@ severity = "high"
 message = "Metal has no double type"
 fix = "use float (or half for bandwidth-bound data)"
 effort = 10
+explain = "The Metal Shading Language has no double precision: a double in a shader won't compile, and code ported from the CPU that relies on it has to be rethought anyway. Use float, or half for bandwidth-bound data, and keep high-precision work on the CPU. There's no false positive."
+bad = 'double sum = 0.0;'
+good = 'float sum = 0.0;'
 
 [[rule]]
 id = "metal-fast-math-off"
@@ -94,3 +112,6 @@ severity = "info"
 message = "precise:: math is slower than the default fast-math functions"
 fix = "keep it only where the extra accuracy is needed"
 effort = 5
+explain = "precise:: math functions are slower than the default fast-math ones; they matter only where the extra accuracy does (large arguments to trig functions, numerically sensitive code). Keep them there, and use the default functions elsewhere."
+bad = 'float s = precise::sin(x);'
+good = 'float s = sin(x);'

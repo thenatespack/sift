@@ -13,9 +13,18 @@ pub struct Registry {
   files: [str],     // extension files loaded
   bundled: [str],   // built-in extensions loaded (bundled.auk)
   errors: [str],    // problems found, one per line, with the file name
+  rules_from: {str: str},  // rule id -> the extension that defined it
 }
 
-pub let EMPTY = Registry { langs: [], rules: [], disabled: [], files: [], bundled: [], errors: [] }
+pub let EMPTY = Registry {
+  langs: [],
+  rules: [],
+  disabled: [],
+  files: [],
+  bundled: [],
+  errors: [],
+  rules_from: {},
+}
 
 // ---- Reading TOML values, with defaults and clear errors ----
 
@@ -148,6 +157,9 @@ let RULE_KEYS = [
   "per_file",
   "skip_tests",
   "justified_by",
+  "explain",
+  "bad",
+  "good",
 ]
 
 fn category(s: str): model.Category! = match s.lower() {
@@ -206,6 +218,9 @@ fn rule(m: {str: Value}): rules.Rule! {
     code_line: false,
     justified: get_str(m, "justified_by", "")?,
     cwe: get_str(m, "cwe", "")?,
+    doc: get_str(m, "explain", "")?,
+    bad: get_str(m, "bad", "")?,
+    good: get_str(m, "good", "")?,
   }
 }
 
@@ -280,6 +295,7 @@ fn add(r: Registry, text: str, name: str, file: bool): Registry {
       for x in rs {
         out.rules = out.rules.filter(y => y.id != x.id)
         out.rules.push(x)
+        out.rules_from[x.id] = name
       }
       out.disabled = out.disabled + off
     }
