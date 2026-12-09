@@ -490,3 +490,7 @@ assignments and doesn't track aliasing, so it can't prove whether input really r
 dangerous call. It only lowers a finding when nothing but constants reach the call. Sift doesn't check
 dependencies against CVE databases. Pair it with `npm audit`, `pip-audit` or OSV-Scanner for
 that.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

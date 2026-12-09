@@ -1,7 +1,10 @@
 [package]
 name = "sift"
-version = "0.3.0"
+version = "0.3.1"
 effects = ["fs", "env", "proc", "time"]
+description = "One pass over a codebase for code quality, code smells, tech debt and security vulnerabilities, written in Auk."
+license = "MIT"
+repository = "https://github.com/thenatespack/sift"
 
 [deps]
 json = "^0.1"
