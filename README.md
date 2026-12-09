@@ -18,6 +18,8 @@ sift . --since origin/main        # only what this branch changed
 sift . --sarif sift.sarif         # for GitHub code scanning and editors
 sift . --markdown sift.md         # a summary for pull request comments and CI job summaries
 sift explain py-sql-format        # what a rule means, why it matters, before and after
+sift watch                        # rescan on every save and show what changed
+sift fix                          # preview safe automatic fixes; sift fix --write applies them
 sift init ci                      # GitHub Actions workflow; also: init hook, init config
 ```
 
@@ -164,6 +166,33 @@ duplicate_lines = 6
 Ignore patterns: a name matches anywhere (`*.pb.go`, `generated/`), a leading or inner `/`
 anchors to the config's folder (`/docs/`, `src/gen/**`), `**` spans folders.
 
+### Settings for some folders
+
+`[[override]]` blocks change settings for the files their `paths` match (patterns like
+`ignore`, from the config's folder). Each can set `limits`, `disable`, `enable` (switch a rule
+back on there) and `severity`; blocks apply in order, so a later one wins.
+
+```toml
+[[override]]
+paths = ["tests/", "**/*_test.go"]
+disable = ["long-function", "duplicate-code"]
+
+[override.limits]
+function_lines = 150
+complexity = 20
+
+[[override]]
+paths = ["migrations/", "scripts/"]
+limits = { file_lines = 2000 }
+severity = { "py-exec" = "low" }
+```
+
+Changing an override reanalyzes only the files it applies to; the cache keeps the rest.
+
+**Generated files** (a `Code generated ... DO NOT EDIT.`, `@generated` or `auto-generated`
+header in the first lines) get only security findings: nobody edits them by hand, so their
+length, duplication and style aren't anyone's to fix.
+
 ## Tests and coverage
 
 Sift doesn't run your tests. It checks what they assert, and reads the coverage report your
@@ -182,7 +211,22 @@ reports:
   `toBeDefined()`, `assertNotNull`, a bare `assert result`), not that it's right.
 - `test-swallows-failures`: an empty `except`/`catch`/`rescue` inside a test, which catches
   the failing assertion and passes.
-- `test-skipped`: `@skip`, `it.skip`, `xit`, `#[ignore]`, `@Disabled`, `t.Skip()` and the like.
+- `test-skipped`: `@skip`, `it.skip`, `xit`, `#[ignore]`, `@Disabled`, a `t.Skip()` at the top
+  of the test. Conditional skips (`@pytest.mark.skipif`, `if testing.Short() { t.Skip() }`,
+  per-OS skips) are normal and not reported.
+- `test-nondeterministic`: an assertion on the current time or a random value
+  (`assert token.expires > time.time()`), unless the file freezes the clock or seeds the
+  generator.
+- `test-real-network`: a test that calls a real external server (`requests.get("https://…")`),
+  unless the file uses an HTTP mocking library or the URL is local.
+- `test-mocks-subject`: a test that mocks a function with a fixed result and then asserts on
+  calling that same function: it tests the mock.
+- `test-snapshot-only`: the only checks are snapshot matches (`toMatchSnapshot()`,
+  `assert_snapshot!`).
+- `test-duplicate`: two tests in a file with the same body.
+
+A Go test that passes its `t` to a helper (`run(t, testFoo)`), and a test whose comment says
+it only checks the code doesn't panic or throw, count as checking something.
 
 **Code coverage.** Point Sift at a report, or let it find one in the usual places:
 
@@ -211,12 +255,71 @@ changed lines. `--min-coverage 80` fails the run (exit 1) below 80%: of the chan
 there's a diff, otherwise of the whole project.
 
 **Without a report**, Sift estimates reach from names: the share of functions that test code
-mentions, and an `untested-function` finding for a complex public function no test names.
-That's a hint, not coverage; a report replaces it.
+mentions, and an `untested-function` finding for a complex public function no test names
+(private helpers are tested through their callers). That's a hint, not coverage; a report
+replaces it.
+
+**Riskiest code.** Functions are ranked by complexity × the share of their body the tests
+don't run × (1 + commits to their file in the last `churn_months`). The top five are in the
+terminal report, fifteen in the JSON (`summary.tests.risky`) and HTML report:
+
+```
+Riskiest code  (complexity × share not run by tests × recent commits)
+     84  src/billing.py:40 apply_discount  complexity 14 · 0% covered · 5 commits
+```
+
+**Stale reports.** A coverage report older than the code misleads, so Sift says when scanned
+code files changed after the report was written, or when the report names lines past the end
+of a file: "The report is older than 3 changed files: regenerate it".
+
+**Mutation testing.** Coverage shows which lines run, not whether anything checks them. A
+mutation tool changes the code in small ways (`+` to `-`, a condition to its opposite) and
+runs the tests each time; a change no test notices survives. Sift reads Stryker's JSON
+(`reports/mutation/mutation.json`; JavaScript, TypeScript, C#, Scala), PIT's `mutations.xml`
+(Java, Kotlin) and cargo-mutants' `outcomes.json` (Rust), or `--mutation <file>`. It reports the
+mutation score and a `test-surviving-mutant` finding for each line with a surviving change:
+
+```
+  Mutation   72.0% of 25 changes caught by the tests · 7 survived  (reports/mutation/mutation.json)
+```
 
 The JSON report has these under `summary.tests`; the Markdown and HTML reports show them too.
 Coverage reports go stale, so regenerate yours before scanning. Running a line isn't checking
 it either, which is what the test checks are for.
+
+## Watch mode
+
+`sift watch [path]` scans, then rescans whenever a file Sift reads changes, and prints only
+what changed: new findings (`+`), fixed ones (`-`) and the score.
+
+```
+Sift watch · shop · 212 files · 640 ms · Ctrl-C to stop
+  Score B 84 · 37 findings at or above info
+
+14:02:31 · 48 ms · score B 82 (-2) · +1 new · -0 fixed · 38 total
++ HIGH     src/orders.py:88  SQL built with string formatting; use parameterized queries [py-sql-format]
+```
+
+Rescans reuse the cache, so only the changed files are analyzed again. Editing `.sift.toml`
+reloads the settings. It takes the usual options (`--min`, `--config`, `--jobs` …).
+
+## Fixing automatically
+
+`sift fix` prints a diff of the findings it can fix safely; `sift fix --write` applies it, and
+`--rule <id,...>` limits it to some rules. Each fix changes one line, and only when the line
+looks exactly as expected; anything less clear-cut is left alone.
+
+| Rule | Fix |
+|---|---|
+| `js-debugger`, `js-console`, `py-breakpoint`, `rs-dbg`, `ex-iex-pry` | remove the statement when it's alone on its line |
+| `py-yaml-load` | `yaml.load(f)` / `yaml.load(f, Loader=...)` → `yaml.safe_load(f)` |
+| `py-bare-except` | `except:` → `except Exception:` |
+| `js-loose-eq` | `typeof x == "string"` → `===` (only `typeof` comparisons, where it means the same) |
+| `py-tls-off` | `verify=False` → `verify=True` |
+| `unused-suppression` | remove the `sift:ignore` comment |
+
+Changes that could alter behaviour (`var` → `let`, a different hash function) aren't
+automatic.
 
 ## Change hotspots and trends
 
@@ -465,7 +568,11 @@ files in `extensions/` for complete examples.
 - **New findings only:** `--since <ref>` · `--staged` · `--baseline <file>` · `--save-baseline <file>` · `--no-baseline` · `--author <name>`
 - **Git:** `--no-blame` · `--no-git` · `--scan-history` · `--history-commits N` · `--record`
 - **Speed:** `--no-cache` · `--jobs N`
-- **Tests and coverage:** `--coverage <file>` (repeatable) · `--no-coverage` · `--min-coverage <pct>`
+- **Tests and coverage:** `--coverage <file>` (repeatable) · `--no-coverage` · `--min-coverage <pct>` · `--mutation <file>` · `--no-mutation`
+- **Commands:** `sift watch [path]` · `sift fix [path] [--write] [--rule <id,...>]` · `sift explain <rule>` · `sift init <ci|hook|config>`
+
+Paths in reports are relative to the folder you run Sift from, or, when the scanned folder is
+somewhere else, relative to it (never absolute).
 - **Rules:** `--config <file>` · `--no-config` · `--ext <path>` · `--no-ext` · `--list` · `--fail-on <sev>` · `--max-complexity N` (10) · `--max-function-lines N` (50) · `--max-params N` (5) · `--max-file-lines N` (500)
 
 Extension file names can be suffixes (`.go`), exact names (`Dockerfile`), name patterns
@@ -538,7 +645,9 @@ always safe. Library scans don't cache.
 | `src/taint.auk` | the data-flow check that re-grades injection findings |
 | `src/deadcode.auk` | private functions nothing uses |
 | `src/testcheck.auk` | finds tests and the ones that can't fail |
-| `src/coverage.auk` | coverage reports (LCOV, Cobertura, Go, JaCoCo) and test reach |
+| `src/coverage.auk` | coverage reports (LCOV, Cobertura, Go, JaCoCo), test reach and risk |
+| `src/mutation.auk` | mutation testing reports (Stryker, PIT, cargo-mutants) |
+| `src/fix.auk` | `sift fix`: the safe automatic fixes and their diff |
 | `src/explain.auk`, `src/docs.auk` | `sift explain` and the documentation of every built-in rule |
 | `src/mdreport.auk` | the Markdown report |
 | `src/cache.auk` | the per-file result cache |

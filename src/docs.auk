@@ -485,6 +485,97 @@ pub fn builtin(id: str): Doc? = match id {
       logger.debug("checkout", { items: cart.items.length });
       """,
   })
+  "test-nondeterministic" => some(Doc {
+    text: "The assertion compares with the current time or a random value, so the result depends on when and how the test runs: it fails at midnight, on a slow CI machine or one run in a hundred, and people learn to rerun it instead of reading it. Freeze the clock (freezegun, jest.useFakeTimers, a Clock parameter) or seed the generator. Reported only when nothing in the file already does.",
+    bad: r"""
+      def test_token_expiry():
+          token = make_token()
+          assert token.expires > time.time()
+      """,
+    good: r"""
+      @freeze_time("2024-01-01 12:00")
+      def test_token_expiry():
+          assert make_token().expires == datetime(2024, 1, 1, 13, 0)
+      """,
+  })
+  "test-real-network" => some(Doc {
+    text: "The test calls a real external server. It is slow, fails when the network or that service is down, can change answers under you, and can't test timeouts or error responses. Mock the HTTP layer (responses, requests_mock, nock, msw, httptest) or record responses once (vcrpy). Local servers (localhost, 127.0.0.1) and files that already use a mocking library aren't reported.",
+    bad: r"""
+      def test_repo_info():
+          r = requests.get("https://api.github.com/repos/acme/shop")
+          assert r.status_code == 200
+      """,
+    good: r"""
+      @responses.activate
+      def test_repo_info():
+          responses.get("https://api.github.com/repos/acme/shop", json={"stars": 3})
+          assert repo_info("acme/shop").stars == 3
+      """,
+  })
+  "test-mocks-subject" => some(Doc {
+    text: "The test replaces a function with a mock that returns a fixed value, then asserts on calling that same function. It checks that the mock works; the real code never runs. Mock what the function depends on (the database, the HTTP client), not the function under test.",
+    bad: r"""
+      def test_total():
+          with patch("shop.cart.total", return_value=30):
+              assert total([10, 20]) == 30
+      """,
+    good: r"""
+      def test_total():
+          assert total([10, 20]) == 30
+      """,
+  })
+  "test-snapshot-only" => some(Doc {
+    text: "The test's only check is a snapshot match. When output changes, the snapshot is usually updated without being read, so a bug becomes the new expected value. Keep the snapshot if it helps, and add explicit checks for what must be true.",
+    bad: r"""
+      it("renders the price", () => {
+        expect(render(<Price cents={1999} />)).toMatchSnapshot();
+      });
+      """,
+    good: r"""
+      it("renders the price", () => {
+        expect(render(<Price cents={1999} />).text()).toBe("$19.99");
+      });
+      """,
+  })
+  "test-duplicate" => some(Doc {
+    text: "Two tests in the file have the same body. Usually one was copied and the part that should differ (an input, an expected value) wasn't changed, so a case you think is tested isn't. Change it, or delete the copy.",
+    bad: r"""
+      def test_total_empty():
+          assert total([]) == 0
+
+      def test_total_one():
+          assert total([]) == 0
+      """,
+    good: r"""
+      def test_total_empty():
+          assert total([]) == 0
+
+      def test_total_one():
+          assert total([5]) == 5
+      """,
+  })
+  "test-surviving-mutant" => some(Doc {
+    text: "From a mutation testing report (Stryker, PIT, cargo-mutants): the tool changed this line, for example + to - or a condition to its opposite, and every test still passed. The line runs under test, but nothing checks its result. Add an assertion that this change would break. Regenerate the report after changing tests.",
+    bad: r"""
+      // price.js: `subtotal + tax` became `subtotal - tax` and no test failed
+      test("total", () => { total(cart); });
+      """,
+    good: r"""
+      test("total", () => { expect(total({ subtotal: 100, tax: 8 })).toBe(108); });
+      """,
+  })
+  "py-breakpoint" => some(Doc {
+    text: "breakpoint() and pdb.set_trace() stop the program and wait for someone at a terminal. Left in, a request handler or a job hangs on that line. It is always a leftover; `sift fix` removes it.",
+    bad: r"""
+      def total(cart):
+          breakpoint()
+          return sum(i.price for i in cart)
+      """,
+    good: r"""
+      def total(cart):
+          return sum(i.price for i in cart)
+      """,
+  })
   "js-debugger" => some(Doc {
     text: "A debugger statement pauses execution whenever developer tools are open, which stops the page for anyone with them open, users included. It is always a leftover. Remove it.",
     bad: r"""
@@ -1063,6 +1154,13 @@ pub fn builtin(id: str): Doc? = match id {
 
 /// Every built-in rule and structural check that must have a doc.
 let DOCUMENTED = [
+  "test-nondeterministic",
+  "test-real-network",
+  "test-mocks-subject",
+  "test-snapshot-only",
+  "test-duplicate",
+  "test-surviving-mutant",
+  "py-breakpoint",
   "test-no-assert",
   "test-tautology",
   "test-weak-assert",

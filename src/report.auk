@@ -140,6 +140,19 @@ pub fn text(
     none => {}
   }
 
+  let risky = s.tests.risky.take(5)
+  if risky.len() > 0 {
+    o.push("")
+    let how = if s.tests.coverage is some(_) { "complexity × share not run by tests" } else { "complexity × not named in tests" }
+    let churn = if risky.any(r => r.commits > 0) { " × recent commits" } else { "" }
+    o.push(term.bold("Riskiest code") + term.gray("  ({how}{churn})"))
+    for r in risky {
+      let cov = if r.covered >= 0.0 { "{r.covered:.0}% covered" } else if r.tested { "named in tests" } else { "no test names it" }
+      let ch = if r.commits == 1 { " · 1 commit" } else if r.commits > 1 { " · {r.commits} commits" } else { "" }
+      o.push("  {term.pad_left(str(r.risk), 6)}  {term.bold("{r.file}:{r.line}")} {r.name}  " + term.gray("complexity {r.complexity} · {cov}{ch}"))
+    }
+  }
+
   if s.churn.len() > 0 {
     o.push("")
     o.push(
@@ -179,7 +192,7 @@ fn pct_color(p: float, text: str): str = if p >= 80.0 {
 /// The Tests and Coverage lines of the scorecard.
 pub fn tests_lines(t: model.TestStats): [str] {
   var o: [str] = []
-  if t.tests == 0 && t.coverage is none {
+  if t.tests == 0 && t.coverage is none && t.mutation is none {
     if t.functions > 0 { o.push("  " + term.bold("Tests") + "      " + term.yellow("no tests found")) }
     return o
   }
@@ -202,7 +215,18 @@ pub fn tests_lines(t: model.TestStats): [str] {
       if cs.files_missing > 0 { c = c + term.gray(" · {cs.files_missing} files not in the report") }
       c = c + term.gray("  ({cs.sources.join(", ")})")
       o.push(c)
+      if cs.stale > 0 {
+        o.push("             " + term.yellow("The report is older than {cs.stale} changed file{if cs.stale == 1 { "" } else { "s" }}: regenerate it for accurate numbers"))
+      }
     }
+    none => {}
+  }
+  match t.mutation {
+    some(m) => o.push(
+      "  " + term.bold("Mutation") + "   " + pct_color(m.score, "{m.score:.1}%") +
+        " of {m.killed + m.survived} changes caught by the tests" +
+        term.gray(" · {m.survived} survived  ({m.sources.join(", ")})"),
+    )
     none => {}
   }
   o
@@ -228,6 +252,15 @@ fn brief(
   findings_list(&o, fs_, limit, min_sev, blames, x)
   o.join("\n")
 }
+
+/// One finding on one line, with a leading mark (`+`, `-`, or spaces): for `sift watch`.
+pub fn finding_line(f: model.Finding, mark: str): str {
+  let tag = sev_color(f.sev, term.pad_right(f.sev.name().upper(), 8))
+  let loc = if f.line > 0 { "{f.file}:{f.line}" } else { f.file }
+  "{mark} {tag} {term.bold(loc)}  {clip(f.message, 110)} {term.gray("[{f.rule}]")}"
+}
+
+pub fn grade_text(g: str, score: int): str = grade_color(g, "{g} {score}")
 
 fn findings_list(
   o: var [str],
@@ -277,4 +310,4 @@ fn findings_list(
   }
 }
 
-pub let VERSION = "0.5.1"
+pub let VERSION = "0.6.0"

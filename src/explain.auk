@@ -44,6 +44,12 @@ let CHECKS = [
   ("test-skipped", "debt", "info", "Skipped or disabled test"),
   ("untested-function", "quality", "low", "Complex function no test mentions"),
   ("uncovered-function", "quality", "varies", "Complex function the tests never run"),
+  ("test-nondeterministic", "quality", "low", "Assertion on the current time or a random value"),
+  ("test-real-network", "quality", "low", "Test that calls a real server"),
+  ("test-mocks-subject", "quality", "medium", "Test that asserts on the function it mocked"),
+  ("test-snapshot-only", "quality", "info", "Test that only compares with a snapshot"),
+  ("test-duplicate", "quality", "low", "Two tests with the same body"),
+  ("test-surviving-mutant", "quality", "low", "Code change no test notices (mutation testing)"),
 ]
 
 fn doc_for(id: str, own: rules.Rule?): (str, str, str) {

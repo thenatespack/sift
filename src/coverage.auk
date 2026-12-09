@@ -178,38 +178,54 @@ fn segments(p: str): [str] =
 /// Each scanned file's covered lines (display path -> line -> hits), matched by the longest
 /// run of equal trailing path segments; a file named only by an ambiguous base name is skipped.
 pub fn match_files(srcs: [model.Source], data: [Data]): {str: {int: int}} {
-  var by_base: {str: [FileCov]} = {}
+  var by_path: {str: [FileCov]} = {}
   for d in data {
     for f in d.files {
-      let base = segments(f.path).last() else ""
-      var xs = by_base.get(base) else []
+      var xs = by_path.get(f.path) else []
       xs.push(f)
-      by_base[base] = xs
+      by_path[f.path] = xs
     }
   }
   var out: {str: {int: int}} = {}
+  for src, theirs in match_paths(srcs, by_path.keys()) {
+    var lines: {int: int} = {}
+    for p in theirs {
+      for f in by_path[p] {
+        for n, h in f.lines { lines[n] = (lines.get(n) else 0) + h }
+      }
+    }
+    out[src] = lines
+  }
+  out
+}
+
+/// Which report paths each scanned file is (display path -> report paths): the longest run
+/// of equal trailing path segments wins; a bare base name shared by several files is skipped.
+pub fn match_paths(srcs: [model.Source], paths: [str]): {str: [str]} {
+  var by_base: {str: [str]} = {}
+  for p in paths.unique() {
+    let base = segments(p).last() else ""
+    var xs = by_base.get(base) else []
+    xs.push(p)
+    by_base[base] = xs
+  }
+  var out: {str: [str]} = {}
   for s in srcs {
     let mine = segments(s.path)
     let cands = by_base.get(mine.last() else "") else []
     if cands.len() == 0 { continue }
-    let score = (f: FileCov) => {
-      let theirs = segments(f.path)
+    let score = (p: str) => {
+      let theirs = segments(p)
       var k = 0
       while k < mine.len() && k < theirs.len() && mine[mine.len() - 1 - k] == theirs[theirs.len() - 1 - k] {
         k += 1
       }
       k
     }
-    let best = cands.map(f => score(f)).max() else 0
-    let top = cands.filter(f => score(f) == best)
-    // Same base name in several places and nothing more to tell them apart: unknown.
-    let distinct = top.map(f => f.path).unique()
-    if best == 0 || (distinct.len() > 1 && best == 1) { continue }
-    var lines: {int: int} = {}
-    for f in top {
-      for n, h in f.lines { lines[n] = (lines.get(n) else 0) + h }
-    }
-    out[s.path] = lines
+    let best = cands.map(p => score(p)).max() else 0
+    let top = cands.filter(p => score(p) == best)
+    if best == 0 || (top.len() > 1 && best == 1) { continue }
+    out[s.path] = top
   }
   out
 }
@@ -236,6 +252,23 @@ fn words(s: str): [str] {
   }
   if w.len() > 0 { out.push(str(w)) }
   out
+}
+
+/// Whether a function is part of its module's public surface, by each language's rules.
+/// Unknown cases count as public.
+fn public(lang: model.Lang, name: str, line: str): bool {
+  let t = line.trim()
+  let first = name.chars().first() else 'x'
+  match lang.name() {
+    "Go" => first.is_alpha() && first.upper() == first
+    "Python" => !name.starts_with("_")
+    "JavaScript" | "TypeScript" => t.starts_with("export ") || t.contains("module.exports")
+    "Rust" | "Auk" => t.starts_with("pub ") || t.starts_with("pub(")
+    "Java" | "C#" | "PHP" | "Swift" => t.contains("public ") || t.contains("open ")
+    "Kotlin" => !(t.contains("private ") || t.contains("internal ") || t.contains("protected "))
+    "Elixir" => !t.starts_with("defp ")
+    _ => !name.starts_with("_") && !name.starts_with("#")
+  }
 }
 
 fn finding(s: model.Source, f: model.Func, rule: str, sev: model.Sev, msg: str): model.Finding =
@@ -285,12 +318,15 @@ pub fn analyze(
   var matched = 0
   var missing = 0
   var per_file: [model.FileCoverage] = []
+  var risks: [model.FuncRisk] = []
+  var beyond = 0  // files the report says have lines past their end: it's out of date
   for k, s in srcs {
     if s.lang is model.Config || s.tests.all(t => t) { continue }
     let lines = cov.get(s.path)
     match lines {
       some(ls) => {
         matched += 1
+        if (ls.keys().max() else 0) > s.lines.len() { beyond += 1 }
         let n = ls.len()
         let c = ls.values().filter(h => h > 0).len()
         total += n
@@ -303,6 +339,28 @@ pub fn analyze(
       if !subject(s, f) { continue }
       functions += 1
       if used.contains(f.name) { referenced += 1 }
+      if f.complexity >= 3 {
+        let pct_run = match lines {
+          some(ls) => {
+            let body = (f.start + 1..=f.end).filter(n => ls.contains(n + 1))
+            if body.len() == 0 { -1.0 } else { pct(body.filter(n => (ls.get(n + 1) else 0) > 0).len(), body.len()) }
+          }
+          none => -1.0
+        }
+        let untested = if pct_run >= 0.0 { 100.0 - pct_run } else if used.contains(f.name) { 30.0 } else { 100.0 }
+        if untested > 0.0 {
+          risks.push(model.FuncRisk {
+            file: s.path,
+            name: f.name,
+            line: f.start + 1,
+            complexity: f.complexity,
+            covered: pct_run,
+            tested: used.contains(f.name),
+            commits: 0,
+            risk: int(float(f.complexity) * untested),
+          })
+        }
+      }
       if f.complexity < threshold { continue }
       match lines {
         some(ls) => {
@@ -316,8 +374,9 @@ pub fn analyze(
         none => if data.len() == 0 && tests > 0 && !used.contains(f.name) {
           let line = s.lines.get(f.start) else ""
           let before = if f.start > 0 { s.lines[f.start - 1] } else { "" }
-          // Private helpers are tested through their callers, which do get named.
-          if !deadcode.private(s.lang, f.name, line, before, s.lines) {
+          // Only public functions: private helpers and methods are tested through their
+          // callers, which do get named.
+          if public(s.lang, f.name, line) && !deadcode.private(s.lang, f.name, line, before, s.lines) {
             out.push(finding(s, f, "untested-function", model.Low, "No test mentions function `{f.name}` (complexity {f.complexity}); add tests for it"))
           }
         }
@@ -338,6 +397,7 @@ pub fn analyze(
       diff_covered: 0,
       diff_percent: 0.0,
       files: per_file.sort_by(f => (f.percent, -f.lines)).take(20),
+      stale: beyond,
     })
   }
   let stats = model.TestStats {
@@ -348,8 +408,26 @@ pub fn analyze(
     referenced,
     referenced_percent: pct(referenced, functions),
     coverage,
+    risky: risks.sort_by(r => -r.risk).take(200),
+    mutation: none,
   }
   (stats, out)
+}
+
+/// The riskiest functions once change history is known: `commits` maps display paths to
+/// recent commits. Risk grows with complexity, the untested share and how often it changes.
+pub fn rank(t: model.TestStats, commits: {str: int}): model.TestStats {
+  let rs = t.risky.map(r => {
+    let c = commits.get(r.file) else 0
+    model.FuncRisk { commits: c, risk: r.risk * (1 + c) / 100, ..r }
+  }).filter(r => r.risk > 0).sort_by(r => -r.risk).take(15)
+  model.TestStats { risky: rs, ..t }
+}
+
+/// Marks the report stale: `n` scanned code files changed after it was written.
+pub fn with_stale(t: model.TestStats, n: int): model.TestStats = match t.coverage {
+  some(cs) => model.TestStats { coverage: some(model.CoverageStats { stale: max(cs.stale, n), ..cs }), ..t }
+  none => t
 }
 
 /// Coverage of changed lines: (executable changed lines, covered ones). `changed` maps display
@@ -424,6 +502,8 @@ test "paths match by their trailing segments" {
 }
 
 test "uncovered and untested functions" {
+  assert public(model.Python, "risky", "def risky(a):")
+  assert !public(model.Python, "_risky", "def _risky(a):")
   let body = "def risky(a, b):\n    if a:\n        if b:\n            return 1\n        elif a > b:\n            return 2\n    for x in a:\n        if x:\n            return 3\n    return 4\n\ndef simple():\n    return 1\n"
   let s = src("app/core.py", body)
   let t = src("tests/test_core.py", "def test_simple():\n    assert simple() == 1\n")
@@ -444,4 +524,10 @@ test "uncovered and untested functions" {
   assert cs.lines == 13
   assert cs.covered == 4
   assert cs.files_matched == 1
+  // `risky` (complexity 7, none of its body run) ranks first; churn raises it further.
+  assert st2.risky[0].name == "risky"
+  assert st2.risky[0].covered == 0.0
+  let ranked = rank(st2, {"app/core.py": 4})
+  assert ranked.risky[0].commits == 4
+  assert ranked.risky[0].risk == st2.risky[0].risk * 5 / 100
 }

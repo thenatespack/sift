@@ -371,6 +371,16 @@ fn base(): [Rule] = [
     "DEBUG enabled; make sure it is off in production",
   ),
   r(
+    "py-breakpoint",
+    PY,
+    "",
+    r"^\s*(breakpoint\(\)|(import\s+i?pdb\s*;\s*)?i?pdb\.set_trace\(\))\s*$",
+    Smell,
+    Medium,
+    1,
+    "Debugger breakpoint left in code: the program stops here waiting for input",
+  ),
+  r(
     "py-mktemp",
     PY,
     "mktemp",

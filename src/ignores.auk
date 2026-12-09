@@ -46,6 +46,12 @@ pub let STRUCTURAL = [
   "test-skipped",
   "untested-function",
   "uncovered-function",
+  "test-nondeterministic",
+  "test-real-network",
+  "test-mocks-subject",
+  "test-snapshot-only",
+  "test-duplicate",
+  "test-surviving-mutant",
 ]
 
 fn id_char(c: char): bool = c.is_alpha() || c.is_digit() || c == '-' || c == '_' || c == '*' || c == '.'

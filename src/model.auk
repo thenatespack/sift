@@ -133,6 +133,27 @@ pub struct CoverageStats {
   diff_covered: int,
   diff_percent: float,
   files: [FileCoverage],  // least covered first (at most 20)
+  stale: int,          // scanned code files changed after the report was written
+}
+
+/// Mutation testing results: of the changes a mutation tool made, how many the tests caught.
+pub struct MutationStats {
+  sources: [str],
+  killed: int,    // caught by a failing test (or a timeout)
+  survived: int,  // no test failed, or no test ran the line
+  score: float,   // killed / all, percent
+}
+
+/// A function's risk: complex, little of it run by the tests, and changed often.
+pub struct FuncRisk {
+  file: str,
+  name: str,
+  line: int,
+  complexity: int,
+  covered: float,  // percent of its body the tests run; -1 without a coverage report
+  tested: bool,    // named in test code (the estimate without a report)
+  commits: int,    // commits touching its file recently (0 outside git)
+  risk: int,       // complexity x untested share x (1 + commits), for ranking
 }
 
 /// The project's tests, and how much of the code they reach.
@@ -144,6 +165,8 @@ pub struct TestStats {
   referenced: int,            // ... named somewhere in test code
   referenced_percent: float,
   coverage: CoverageStats?,   // from a coverage report, when there is one
+  risky: [FuncRisk],          // the riskiest functions, most first (at most 15)
+  mutation: MutationStats?,   // from a mutation testing report, when there is one
 }
 
 pub let NO_TESTS = TestStats {
@@ -154,6 +177,8 @@ pub let NO_TESTS = TestStats {
   referenced: 0,
   referenced_percent: 0.0,
   coverage: none,
+  risky: [],
+  mutation: none,
 }
 
 /// When a scan ran and on which commit, so a report can be tied to the code it describes.

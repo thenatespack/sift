@@ -34,7 +34,7 @@ fn fnv2(s: str): str {
 pub fn hash(s: model.Source): str = fnv2("{s.path}\n{s.lang.name()}\n" + s.lines.join("\n"))
 
 /// Bump when built-in per-file checks change, so cached results from older checks are dropped.
-let CHECKS_REVISION = "2"  // 2: test-quality checks
+let CHECKS_REVISION = "4"  // 2: test-quality checks; 3: fewer false positives; 4: more test checks, generated files, overrides
 
 /// Everything besides a file's text that changes its analysis.
 pub fn key(reg: ext.Registry, lim: checks.Limits): str {

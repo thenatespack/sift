@@ -277,7 +277,7 @@ pub fn duplicates(srcs: [model.Source], window: int): [model.Finding] {
   var sig: [[(int, str)]] = []
   for s in srcs {
     let test_file = s.tests.len() > 0 && s.tests.all(t => t)
-    if s.lang is model.Config || test_file {
+    if s.lang is model.Config || test_file || walk.generated(s) {
       sig.push([])
     } else {
       var xs: [(int, str)] = []

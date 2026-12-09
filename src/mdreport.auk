@@ -102,11 +102,16 @@ pub fn render(i: Input): str {
     some(cs) => {
       var c = "**Coverage:** {cs.percent:.1}% of lines"
       if cs.diff_lines > 0 { c = c + " · **changed lines: {cs.diff_percent:.1}%** ({cs.diff_covered}/{cs.diff_lines})" }
+      if cs.stale > 0 { c = c + " · ⚠️ report older than {cs.stale} changed files" }
       tl.push(c)
     }
     none => if t.functions > 0 && t.tests > 0 {
       tl.push("{t.referenced_percent:.0}% of functions are named in tests")
     }
+  }
+  match t.mutation {
+    some(m) => tl.push("**Mutation score:** {m.score:.1}% ({m.survived} of {m.killed + m.survived} changes survived)")
+    none => {}
   }
   if tl.len() > 0 {
     o.push(tl.join(" · "))

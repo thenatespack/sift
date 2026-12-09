@@ -317,7 +317,7 @@ if (C.length) {
 
 // ---- Tests and coverage ----
 const T = S.tests || {};
-if (T.tests || T.coverage) {
+if (T.tests || T.coverage || T.mutation || (T.risky || []).length) {
   const pc = p => p >= 80 ? "var(--ok, #2f855a)" : p >= 50 ? "#b7791f" : "#c53030";
   const parts = [el("div", { class: "sub", style: "margin:-6px 0 8px" },
     `${T.tests} test${T.tests === 1 ? "" : "s"} in ${T.test_files} file${T.test_files === 1 ? "" : "s"}` +
@@ -338,6 +338,28 @@ if (T.tests || T.coverage) {
         el("td", { style: "width:30%" }, el("div", { class: "meter", title: `${f.percent.toFixed(1)}%` },
           el("div", { style: `width:${Math.max(2, f.percent)}%;background:${pc(f.percent)}` }))))))));
     parts.push(el("div", { class: "sub", style: "margin-top:8px" }, `From ${cv.sources.join(", ")}`));
+    if (cv.stale) parts.push(el("div", { class: "uncommitted", style: "margin-top:4px" },
+      `The report is older than ${cv.stale} changed file${cv.stale === 1 ? "" : "s"}: regenerate it for accurate numbers.`));
+  }
+  const M = T.mutation;
+  if (M) parts.push(el("div", { class: "sub", style: "margin-top:10px" }, el("b", { style: `color:${pc(M.score)}` }, `${M.score.toFixed(1)}%`),
+    ` mutation score: the tests caught ${M.killed} of ${M.killed + M.survived} change${M.killed + M.survived === 1 ? "" : "s"} to the code; ${M.survived} survived (${M.sources.join(", ")})`));
+  const R = T.risky || [];
+  if (R.length) {
+    const top = Math.max(...R.map(r => r.risk));
+    parts.push(el("h3", { style: "font-size:13px;margin:16px 0 6px" }, "Riskiest code"));
+    parts.push(el("div", { class: "sub", style: "margin:-2px 0 8px" },
+      (cv ? "Complexity × the share of the function the tests don't run" : "Complexity × not named in any test") +
+      (R.some(r => r.commits) ? " × recent commits." : ".")));
+    parts.push(el("table", { class: "mini" }, el("thead", {}, el("tr", {},
+      ...["Function", "Complexity", cv ? "Covered" : "Tests", "Commits", ""].map(h => el("th", {}, h)))),
+      el("tbody", {}, ...R.map(r => el("tr", {},
+        el("td", { class: "loc mono" }, `${r.file}:${r.line} `, el("b", {}, r.name)),
+        el("td", { class: "mono" }, String(r.complexity)),
+        el("td", { class: "mono" }, r.covered >= 0 ? `${r.covered.toFixed(0)}%` : (r.tested ? "named" : "none")),
+        el("td", { class: "mono" }, String(r.commits)),
+        el("td", {}, el("div", { class: "meter", title: `risk ${r.risk}` },
+          el("div", { style: `width:${Math.max(2, 100 * r.risk / top)}%;background:var(--d)` }))))))));
   }
   app.append(el("div", { class: "card trendcard" }, el("h2", {}, "Tests and coverage"), ...parts));
 }

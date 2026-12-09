@@ -93,8 +93,19 @@ fn wordy(v: str): bool {
       parts.len()
 }
 
+/// A CamelCase name, maybe with a number at the end: `NewEncapsulationKey768`.
+fn identifier(v: str): bool {
+  var n = v.len()
+  while n > 0 && v[n - 1..n].chars()[0].is_digit() { n -= 1 }
+  let name = v[0..n]
+  if name.len() < 8 || !name.chars().all(c => c.is_alpha()) || v.len() - n > 5 { return false }
+  // Words: each capital starts one; names have few, each at least two letters long.
+  let caps = name.chars().filter(c => c.upper() == c).len()
+  caps >= 2 && name.len() >= caps * 3
+}
+
 pub fn random_looking(v: str): bool {
-  if v.len() < 20 || v.len() > 256 || repeats(v) || wordy(v) { return false }
+  if v.len() < 20 || v.len() > 256 || repeats(v) || wordy(v) || identifier(v) { return false }
   let cs = v.chars()
   let digits = cs.any(c => c.is_digit())
   let letters = cs.any(c => c.is_alpha())
@@ -293,6 +304,12 @@ fn title(m: str): str = m.split("; ").first() else m
 test "entropy" {
   assert entropy("aaaa") == 0.0
   assert entropy("abcd") == 2.0
+}
+
+test "names aren't random" {
+  assert identifier("NewEncapsulationKey768")
+  assert !random_looking("NewEncapsulationKey1024")
+  assert !identifier("aB3xK9pQ2mL7vN4wR8tY")
 }
 
 test "random-looking values" {

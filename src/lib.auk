@@ -16,6 +16,8 @@ pub struct Options {
   extensions: [str],           // extension files or folders to load after the built-in ones
   user_extensions: bool,       // also ~/.config/sift/extensions and <path>/.sift/extensions
   coverage: [str],             // coverage reports to read (LCOV, Cobertura, Go, JaCoCo)
+  overrides: [config.Override],  // settings for some paths ([[override]] in .sift.toml)
+  anchor: str,                 // absolute folder `ignore` and override paths start from ("": the scanned folder)
 }
 
 pub let DEFAULTS = Options {
@@ -26,6 +28,8 @@ pub let DEFAULTS = Options {
   extensions: [],
   user_extensions: false,
   coverage: [],
+  overrides: [],
+  anchor: "",
 }
 
 /// A scan's results.
@@ -48,6 +52,8 @@ pub fn settings(path: str): Options! uses fs, env, proc {
     ignore: c.ignore,
     disable: c.disable,
     severity: c.severity,
+    overrides: c.overrides,
+    anchor: scan.absolute(file).split("/").take(scan.absolute(file).split("/").len() - 1).join("/"),
     ..DEFAULTS,
   }
 }
@@ -66,7 +72,11 @@ pub fn scan(path: str, o: Options): Report! uses fs, env, proc {
     require_reason: false,
     cache: false,
     coverage: cov,
+    mutation: [],
     jobs: 0,
+    overrides: o.overrides,
+    anchor: o.anchor,
+    rel: {},
   }, {})
   Report {
     summary: score.Summary {
@@ -100,7 +110,11 @@ pub fn check(name: str, text: str): [model.Finding] {
       require_reason: false,
       cache: false,
       coverage: [],
+      mutation: [],
       jobs: 1,
+      overrides: [],
+      anchor: "",
+      rel: {},
     }, {}).findings,
   )
 }

@@ -6,6 +6,8 @@ let USAGE = """
 usage: sift [path] [options]
        sift init <ci|hook|config> [path] [--force]
        sift explain <rule> [path]
+       sift watch [path] [options]
+       sift fix [path] [--write] [--rule <id,...>]
        sift --version
 
 Scans a file or directory (default: .) and reports code quality, code smells,
@@ -51,6 +53,9 @@ tests and coverage:
                            coverage.xml, coverage.out, jacoco.xml and the like)
   --no-coverage            don't read any coverage report
   --min-coverage <pct>     exit with 1 if line coverage is below this percentage
+  --mutation <file>        read a mutation testing report: Stryker JSON, PIT mutations.xml or
+                           cargo-mutants outcomes.json; repeatable (default: the usual places)
+  --no-mutation            don't read any mutation testing report
 
 speed:
   --no-cache               analyze every file again instead of reusing unchanged files'
@@ -114,6 +119,8 @@ struct Opts {
   cache: bool,
   coverage: [str],
   no_coverage: bool,
+  mutation: [str],
+  no_mutation: bool,
   jobs: int,
   min_coverage: float,
 }
@@ -168,6 +175,8 @@ fn parse(args: [str], cfg: config.Config): Opts! {
     cache: cfg.cache,
     coverage: [],
     no_coverage: false,
+    mutation: [],
+    no_mutation: false,
     jobs: 0,
     min_coverage: cfg.min_coverage,
   }
@@ -209,6 +218,11 @@ fn parse(args: [str], cfg: config.Config): Opts! {
       "--no-config" => o.no_config = true
       "--no-cache" => o.cache = false
       "--no-coverage" => o.no_coverage = true
+      "--no-mutation" => o.no_mutation = true
+      "--mutation" => {
+        o.mutation.push(str_arg(args, i + 1, "--mutation needs a file name")?)
+        i += 1
+      }
       "--jobs" | "-j" => {
         o.jobs = int_arg(args, i + 1, "--jobs needs a number")?
         i += 1
@@ -306,6 +320,11 @@ fn display(path: str): str = scan.display(path)
 fn absolute(path: str): str uses env, proc = scan.absolute(path)
 fn project_name(abs: str): str = scan.project_name(abs)
 
+fn config_dir(file: str): str {
+  let parts = file.split("/")
+  if parts.len() <= 1 { "." } else { parts.take(parts.len() - 1).join("/") }
+}
+
 /// `--list`: what Sift knows, built in and from extensions.
 fn listing(reg: ext.Registry): str {
   var o: [str] = []
@@ -374,18 +393,17 @@ fn ci_branch(): str uses env {
   ""
 }
 
-fn main(args: [str]): int! uses fs, env, proc, time {
-  if args.contains("-h") || args.contains("--help") {
-    print(USAGE)
-    return 0
-  }
-  if args.contains("--version") || args.contains("-V") || args.get(1) == some("version") {
-    print("sift {report.VERSION}")
-    return 0
-  }
-  if args.get(1) == some("init") { return init.run(args[2..args.len()], p => absolute(p)) }
-  if args.get(1) == some("explain") { return explain_cmd(args) }
+/// Everything a scan needs from the command line, the project's settings and extensions.
+struct Prep {
+  o: Opts,
+  cfg: config.Config,
+  abs: str,
+  is_dir: bool,
+  reg: ext.Registry,
+  st: scan.Settings,
+}
 
+fn prepare(args: [str]): Prep! uses fs, env, proc {
   // The command line once to find the project, then again on top of its settings.
   let pre = parse(args, config.DEFAULT)?
   if !fs.exists(pre.root) { return fail("no such file or directory: {pre.root}") }
@@ -396,10 +414,6 @@ fn main(args: [str]): int! uses fs, env, proc, time {
 
   let reg = ext.load(ext.discover(abs, o.exts, !o.no_ext))
   for e in reg.errors { eprint("sift: extension skipped: {e}") }
-  if o.list {
-    print(listing(reg))
-    return 0
-  }
 
   let st = scan.Settings {
     limits: o.limits,
@@ -409,6 +423,20 @@ fn main(args: [str]): int! uses fs, env, proc, time {
     require_reason: cfg.require_reason,
     cache: o.cache && is_dir,
     jobs: o.jobs,
+    overrides: cfg.overrides,
+    anchor: if cfg.file != "" { scan.absolute(config_dir(cfg.file)) } else { "" },
+    rel: {},
+    mutation: if o.no_mutation {
+      []
+    } else if o.mutation.len() > 0 {
+      mutation.load(o.mutation)?
+    } else if cfg.mutation.len() > 0 {
+      mutation.load(cfg.mutation)?
+    } else if is_dir {
+      mutation.discover(o.root).map(p => mutation.load([display(p)]) else []).flat_map(d => d)
+    } else {
+      []
+    },
     coverage: if o.no_coverage {
       []
     } else if o.coverage.len() > 0 {
@@ -422,6 +450,195 @@ fn main(args: [str]): int! uses fs, env, proc, time {
       []
     },
   }
+  Prep { o, cfg, abs, is_dir, reg, st }
+}
+
+/// Folders `sift watch` doesn't look into for changes (walk.auk skips them too).
+let WATCH_PRUNE = [".git", ".sift", "node_modules", ".venv", "venv", "target", "dist", "build", "vendor", "_vendor", "__pycache__", ".next"]
+
+/// Files changed under `root` since `stamp` was written (`find -newer`: no file-time API).
+fn changed_since(root: str, stamp: str): [str] uses proc {
+  var a = [root, "("]
+  for k, d in WATCH_PRUNE {
+    if k > 0 { a.push("-o") }
+    a = a + ["-name", d]
+  }
+  a = a + [")", "-prune", "-o", "-type", "f", "-newer", stamp, "-print"]
+  (proc.run("find", a) else "").lines().filter(l => l.trim() != "")
+}
+
+/// `sift fix [path] [--write] [--rule id,...]`: fix the findings that have a safe automatic
+/// fix. Without --write it only prints the diff.
+fn fix_cmd(args: [str]): int! uses fs, env, proc, time {
+  var write = false
+  var only: [str] = []
+  var rest = [args[0]]
+  var i = 2
+  while i < args.len() {
+    let a = args[i]
+    if a == "--write" || a == "-w" {
+      write = true
+    } else if a == "--rule" {
+      only = only + (args.get(i + 1) else "").split(",").map(x => x.trim()).filter(x => x != "")
+      i += 1
+    } else {
+      rest.push(a)
+    }
+    i += 1
+  }
+  let p = prepare(rest)?
+  let an = scan.analyze(p.o.root, p.abs, p.reg, p.st, {})
+  let candidates = an.findings.filter(f => fix.FIXABLE.contains(f.rule) && (only.len() == 0 || only.contains(f.rule)))
+  var by_file: {str: [model.Finding]} = {}
+  for f in candidates {
+    var xs = by_file.get(f.file) else []
+    xs.push(f)
+    by_file[f.file] = xs
+  }
+  var fixed = 0
+  var files = 0
+  var counts: {str: int} = {}
+  for file in by_file.keys().sort() {
+    let real = scan.resolve(an.paths, file)
+    let text = fs.read(real) else { continue }
+    let lines = text.split("\n")
+    let (acts, done) = fix.plan(lines, by_file[file])
+    if done.len() == 0 { continue }
+    files += 1
+    fixed += done.len()
+    for d in done { counts[d.rule] = (counts.get(d.rule) else 0) + 1 }
+    if write {
+      fs.write(real, fix.perform(lines, acts).join("\n"))?
+    } else {
+      for l in fix.diff(file, lines, acts, 2) {
+        if l.starts_with("+++") || l.starts_with("---") {
+          term.println(term.bold(l))
+        } else if l.starts_with("+") {
+          term.println(term.green(l))
+        } else if l.starts_with("-") {
+          term.println(term.red(l))
+        } else if l.starts_with("@@") {
+          term.println(term.cyan(l))
+        } else {
+          term.println(l)
+        }
+      }
+    }
+  }
+  if fixed == 0 {
+    term.println(term.gray("Nothing to fix automatically ({candidates.len()} candidate findings; `sift fix` fixes {fix.FIXABLE.join(", ")})."))
+    return 0
+  }
+  let what = counts.entries().sort_by((k, _) => k).map((k, n) => "{n} {k}").join(", ")
+  if write {
+    term.println(term.green("Fixed {fixed} finding(s) in {files} file(s): {what}"))
+  } else {
+    term.println("")
+    term.println("{fixed} fix(es) in {files} file(s): {what}. " + term.bold("sift fix --write") + " applies them.")
+  }
+  0
+}
+
+/// `sift watch`: scan, then rescan whenever a file changes, printing only what changed.
+fn watch_cmd(args: [str]): int! uses fs, env, proc, time {
+  let argv = [args[0]] + args[2..args.len()]
+  var p = prepare(argv)?
+  if !p.is_dir { return fail("sift watch needs a folder") }
+  var o = p.o
+  let interval = 700
+  let stamp_dir = "{p.abs}/.sift"
+  if !fs.exists(stamp_dir) { fs.mkdir(stamp_dir)? }
+  let stamp = "{stamp_dir}/watch.stamp"
+  var prev: {str: cache.Entry} = {}
+  var known: {str: model.Finding} = {}
+  var last_score = -1
+  var first = true
+  loop {
+    fs.write(stamp, "{time.now()}")?  // before scanning: edits made during the scan count
+    let started = time.now()
+    let an = scan.analyze(o.root, p.abs, p.reg, scan.Settings { cache: true, ..p.st }, prev)
+    prev = an.cache
+    let shown = an.findings.filter(f => f.sev.rank() >= o.min_sev.rank())
+    let rel: {str: str} = {}
+    let ids = export.ids(shown, rel)
+    var now: {str: model.Finding} = {}
+    for f in shown { now[ids.get(export.key(f)) else export.key(f)] = f }
+    let sum = score.summarize(project_name(p.abs), p.abs, an.srcs, an.findings, an.nfuncs)
+    let ms = time.now() - started
+    let clock = blame.iso(time.now() / 1000)[11..19]
+    if first {
+      term.println(term.bold("Sift watch") + term.gray(" · {project_name(p.abs)} · {an.srcs.len()} files · {ms} ms · Ctrl-C to stop"))
+      term.println("  Score {report.grade_text(sum.grade, sum.overall)} · {shown.len()} findings at or above {o.min_sev.name()}")
+      let top = report.ordered(shown).filter(f => f.sev.rank() >= model.High.rank()).take(10)
+      for f in top { term.println(report.finding_line(f, " ")) }
+      if top.len() > 0 { term.println(term.gray("  (the high and critical ones; changes are listed as they happen)")) }
+      first = false
+    } else {
+      let added = report.ordered(now.entries().filter((k, _) => !known.contains(k)).map((_, f) => f))
+      let fixed = report.ordered(known.entries().filter((k, _) => !now.contains(k)).map((_, f) => f))
+      let delta = sum.overall - last_score
+      let d = if delta > 0 { term.green(" (+{delta})") } else if delta < 0 { term.red(" ({delta})") } else { "" }
+      term.println("")
+      term.println(term.gray("{clock} · {ms} ms · ") + "score {report.grade_text(sum.grade, sum.overall)}{d} · " +
+        term.red("+{added.len()} new") + term.gray(" · ") + term.green("-{fixed.len()} fixed") +
+        term.gray(" · {shown.len()} total"))
+      for f in added.take(30) { term.println(report.finding_line(f, term.red("+"))) }
+      if added.len() > 30 { term.println(term.gray("  … and {added.len() - 30} more")) }
+      for f in fixed.take(30) { term.println(term.dim(report.finding_line(f, term.green("-")))) }
+      if fixed.len() > 30 { term.println(term.gray("  … and {fixed.len() - 30} more fixed")) }
+    }
+    known = now
+    last_score = sum.overall
+    // Wait for a change to a file Sift reads, then a moment more so a burst of saves is one
+    // rescan. A changed .sift.toml or extension reloads the settings.
+    var reload = false
+    loop {
+      time.sleep(interval)
+      let ch = changed_since(p.abs, stamp).filter(f => !walk.skipped(f))
+      reload = ch.any(f => f.ends_with("/" + config.NAME) || (f.contains("/.sift/extensions/") && f.ends_with(".toml")))
+      if reload || ch.any(f => walk.lang_of(f, p.reg.langs) is some(_)) { break }
+    }
+    time.sleep(150)
+    if reload {
+      match prepare(argv) {
+        ok(q) => {
+          p = q
+          o = q.o
+          prev = {}
+          term.println(term.gray("Settings reloaded"))
+        }
+        err(e) => term.println(term.red("Settings not reloaded: {e}"))
+      }
+    }
+  }
+}
+
+fn main(args: [str]): int! uses fs, env, proc, time {
+  if args.contains("-h") || args.contains("--help") {
+    print(USAGE)
+    return 0
+  }
+  if args.contains("--version") || args.contains("-V") || args.get(1) == some("version") {
+    print("sift {report.VERSION}")
+    return 0
+  }
+  if args.get(1) == some("init") { return init.run(args[2..args.len()], p => absolute(p)) }
+  if args.get(1) == some("explain") { return explain_cmd(args) }
+  if args.get(1) == some("watch") { return watch_cmd(args) }
+  if args.get(1) == some("fix") { return fix_cmd(args) }
+
+  let p = prepare(args)?
+  let o = p.o
+  let cfg = p.cfg
+  let abs = p.abs
+  let is_dir = p.is_dir
+  let reg = p.reg
+  let st = p.st
+  if o.list {
+    print(listing(reg))
+    return 0
+  }
+
   let cache_key = if st.cache { cache.key(reg, o.limits) } else { "" }
   let prev = if st.cache { cache.load(abs, cache_key) } else { {} }
   let an = scan.analyze(o.root, abs, reg, st, prev)
@@ -442,7 +659,7 @@ fn main(args: [str]): int! uses fs, env, proc, time {
   var rel_root = ""
   match top {
     some(t) => {
-      for s in srcs { repo_path[s.path] = inside(absolute(s.path), t) else s.path }
+      for s in srcs { repo_path[s.path] = inside(scan.resolve(an.paths, s.path), t) else s.path }
       rel_root = inside(
         if is_dir { abs } else { abs.split("/").take(abs.split("/").len() - 1).join("/") },
         t,
@@ -456,15 +673,8 @@ fn main(args: [str]): int! uses fs, env, proc, time {
       some(t) => {
         let present = findings.filter(f => f.rule.starts_with("secret-")).map(f => f.snippet.trim())
         let past = secrets.history(t, rel_root, o.history_commits, compiled, reg.langs, present)
-        // Shown like the scanned files: relative to the path given on the command line.
-        let shown_as = (p: str) => {
-          let r = if rel_root == "" { p } else { p.strip_prefix(rel_root + "/") else p }
-          if o.root == "." || !is_dir {
-            r
-          } else {
-            display((o.root.strip_suffix("/") else o.root) + "/" + r)
-          }
-        }
+        // Shown like the scanned files (a path from the repository's top).
+        let shown_as = (p: str) => scan.show(an.paths, "{t}/{p}")
         for f in past.findings.filter(f => !off.contains(f.rule)) {
           let g = model.Finding { file: shown_as(f.file), ..f }
           findings.push(g)
@@ -489,6 +699,7 @@ fn main(args: [str]): int! uses fs, env, proc, time {
     },
     ..score.summarize(project_name(abs), abs, srcs, findings, nfuncs),
   }
+  var file_commits: {str: int} = {}
   match top {
     some(t) => if o.churn_months > 0 {
       let c = vcs.churn(t, rel_root, o.churn_months)
@@ -499,6 +710,7 @@ fn main(args: [str]): int! uses fs, env, proc, time {
         commits[s.path] = c.commits.get(rp) else 0
         authors[s.path] = c.authors.get(rp) else 0
       }
+      file_commits = commits
       summary = score.Summary {
         churn: score.churn_spots(srcs, findings, commits, authors, complexity),
         churn_months: o.churn_months,
@@ -507,11 +719,28 @@ fn main(args: [str]): int! uses fs, env, proc, time {
     }
     none => {}
   }
+  // The riskiest functions: complexity x untested share x recent changes.
+  var tests = coverage.rank(summary.tests, file_commits)
+  // A coverage report older than the code it describes misleads: count the code files
+  // changed after it was written.
+  match tests.coverage {
+    some(cs) => if is_dir {
+      let code = srcs.filter(s => !(s.lang is model.Config) && !s.tests.all(t => t)).map(s => scan.resolve(an.paths, s.path))
+      var newer = 0
+      for r in cs.sources {
+        let ch = changed_since(abs, scan.absolute(r))
+        newer = max(newer, ch.filter(f => code.contains(scan.absolute_from(f, abs))).len())
+      }
+      tests = coverage.with_stale(tests, newer)
+    }
+    none => {}
+  }
+  summary = score.Summary { tests, ..summary }
 
   // Paths from the scanned folder (the file's own name when scanning one file).
   var root_rel: {str: str} = {}
   for s in srcs {
-    let r = inside(absolute(s.path), abs) else s.path
+    let r = inside(scan.resolve(an.paths, s.path), abs) else s.path
     root_rel[s.path] = if r == "" { s.path.split("/").last() else s.path } else { r }
   }
   let id_of = export.ids(findings, root_rel)
@@ -595,7 +824,7 @@ fn main(args: [str]): int! uses fs, env, proc, time {
   match top {
     some(t) => if !o.no_blame && targets.len() > 0 {
       var files: {str: str} = {}
-      for s in srcs { files[absolute(s.path)] = s.path }
+      for s in srcs { files[scan.resolve(an.paths, s.path)] = s.path }
       let (b, skipped) = blame.collect(t, files, targets.map(f => (f.file, f.line)), 500)
       blames = b
       if skipped > 0 { eprint("sift: blame skipped for {skipped} more file(s) (limit 500)") }
