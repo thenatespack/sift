@@ -228,17 +228,19 @@ fn indented(src: model.Source, is_sig: (str) => str?): [model.Func] {
         let (ptext, sig_end) = if t.contains("(") { paren_span(code, i) } else { ("", i) }
         var end = sig_end
         var max_ind = base
+        var unit = 0  // the indent step: the body's first level (4 in Python, 2 in Ruby/Elixir)
         var j = sig_end + 1
         while j < code.len() {
           if !blank(code[j]) {
             let ind = indent(code[j])
             if ind <= base { break }
             if ind > max_ind { max_ind = ind }
+            if unit == 0 || ind - base < unit { unit = ind - base }
             end = j
           }
           j += 1
         }
-        let depth = if max_ind > base + 4 { (max_ind - base) / 4 - 1 } else { 0 }
+        let depth = if unit > 0 && max_ind > base + unit { (max_ind - base) / unit - 1 } else { 0 }
         // The def line itself counts no decisions; measure from the body.
         var f = measure(src, name, sig_end + 1, end, param_count(ptext, src.lang), depth)
         out.push(model.Func { start: i, ..f })
@@ -417,7 +419,20 @@ fn custom(src: model.Source, sp: model.LangSpec): [model.Func] {
     "select",
     "case",
   ]
-  let is_sig = (t: str) => if !t.contains("(") || t.ends_with(";") {
+  // `def name`/`def name do` (Ruby, Elixir) and `defp f(x), do: x` are definitions even
+  // without parentheses or with a `,` after them.
+  let def_head = (t: str) => ["def ", "defp ", "defmacro ", "defmacrop ", "defguard ", "defguardp "].any(
+    k => t.starts_with(k),
+  )
+  let is_sig = (t: str) => if def_head(t) {
+    match re.captures(t) {
+      some(caps) => match caps.get(sp.fn_group) {
+        some(some(n)) => some(n)
+        _ => none
+      }
+      none => none
+    }
+  } else if !t.contains("(") || t.ends_with(";") {
     // Cheap prefilter: a definition head has a `(` and isn't a finished statement.
     none
   } else if after_paren(t).trim().starts_with(",") || after_paren(t).trim().starts_with(")") {

@@ -1,6 +1,6 @@
 [package]
 name = "sift"
-version = "0.3.1"
+version = "0.4.0"
 effects = ["fs", "env", "proc", "time"]
 description = "One pass over a codebase for code quality, code smells, tech debt and security vulnerabilities, written in Auk."
 license = "MIT"

@@ -157,3 +157,9 @@ test "check uses the bundled Ruby, PHP, C#, Kotlin, Terraform and Kubernetes rul
   // Kubernetes rules only match pod-spec keys, so other YAML stays quiet.
   assert !has("site.yml", "title: Blog\nimage: logo.png\n", "k8s-image-unpinned")
 }
+
+test "check reads Elixir" {
+  let fs_ = check("lib/accounts.ex", "defmodule A do\n  def run(cmd), do: System.shell(cmd)\n  defp unused(x), do: x\nend\n")
+  assert fs_.any(f => f.rule == "ex-shell")
+  assert fs_.any(f => f.rule == "dead-code")
+}

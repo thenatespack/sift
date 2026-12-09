@@ -1,0 +1,227 @@
+# Elixir support for Sift, built into sift (see scripts/bundle_extensions.py).
+# Copy it to ~/.config/sift/extensions/ or <project>/.sift/extensions/ to customize it.
+# Sift doesn't parse `#{...}` interpolation in Elixir strings, so the injection rules match
+# the raw line.
+
+[language]
+name = "Elixir"
+extensions = [".ex", ".exs"]
+line_comment = "#"
+strings = ['"""', "'''", '"', "'"]
+multiline_strings = ['"""', "'''"]
+# Every `->` is a clause of a case, cond, receive, rescue or fn: one more branch each.
+decisions = ["if", "unless", "->", "&&", "||", "and", "or"]
+test_files = ["_test.exs", "/test/"]
+
+[language.functions]
+# `def name(`, `defp name?`, `defmacro name`, `defguard name`. Elixir closes blocks with
+# `end` at the def's indentation, so the body is found by indentation.
+pattern = '^(def|defp|defmacro|defmacrop|defguard|defguardp)\s+([a-z_]\w*[?!]?)'
+name_group = 2
+body = "indent"
+
+# ---- Injection ----
+
+[[rule]]
+id = "ex-code-eval"
+languages = ["Elixir"]
+needle = "eval"
+pattern = '(Code\.eval_(string|quoted|file)|EEx\.eval_(string|file)|Code\.compile_string)\s*\('
+category = "security"
+severity = "high"
+message = "Code evaluated at run time: code injection if any part comes from input"
+fix = "pattern-match the input onto the functions you allow, or parse it as data"
+cwe = "CWE-95"
+effort = 20
+skip_tests = true
+explain = "Code.eval_string, Code.eval_quoted, Code.compile_string and EEx.eval_string compile and run their input as Elixir, with full access to the VM: files, the network, other processes, System.cmd. If any part of the string comes from a request, a file or a message, an attacker can run arbitrary code on the node. Evaluating a template or snippet you ship with the code is a false positive, though compiling it once with EEx.function_from_file is usually better."
+bad = 'Code.eval_string("1 + #{params["expr"]}")'
+good = '''
+case params["op"] do
+  "double" -> n * 2
+  "square" -> n * n
+end'''
+
+[[rule]]
+id = "ex-shell"
+languages = ["Elixir"]
+pattern = '''(System\.cmd\(\s*"(sh|bash|zsh|/bin/sh|/bin/bash|cmd(\.exe)?)"|System\.shell\(|:os\.cmd\()'''
+match = "raw"
+category = "security"
+severity = "high"
+message = "Command run through a shell: command injection if any part comes from input"
+fix = "run the program directly with System.cmd(\"prog\", [arg1, arg2])"
+cwe = "CWE-78"
+effort = 20
+skip_tests = true
+explain = "System.shell, :os.cmd and System.cmd(\"sh\", [\"-c\", ...]) hand a single string to the shell, so quotes, semicolons and $(...) in an interpolated value become shell syntax. System.cmd with the program and a list of arguments runs it directly, with no shell to inject into. A command built only from constants is a false positive."
+bad = 'System.shell("convert #{path} out.png")'
+good = 'System.cmd("convert", [path, "out.png"])'
+
+[[rule]]
+id = "ex-sql-interpolation"
+languages = ["Elixir"]
+needle = "#{"
+pattern = '''(SQL\.query!?\(|Repo\.query!?\(|\.query!?\(\s*\w*\s*,|fragment\()\s*\w*\s*,?\s*"([^"\\]|\\.)*#\{'''
+match = "raw"
+category = "security"
+severity = "high"
+message = "SQL built with string interpolation"
+fix = "use placeholders ($1, or ? in fragment) and pass the values as parameters"
+cwe = "CWE-89"
+effort = 30
+explain = "Interpolating a value into the SQL string of Repo.query, Ecto.Adapters.SQL.query or an Ecto fragment puts it in the query text, so a quote in it changes the query: SQL injection. Placeholders ($1, $2 in raw queries, ? in fragment) send values separately and the database never parses them as SQL. Ecto refuses interpolation in fragment at compile time unless it's a literal, so most hits are raw queries; interpolating a module attribute or other constant is a false positive."
+bad = 'Repo.query("SELECT * FROM users WHERE email = \"#{email}\"")'
+good = 'Repo.query("SELECT * FROM users WHERE email = $1", [email])'
+
+[[rule]]
+id = "ex-binary-to-term"
+languages = ["Elixir"]
+needle = "binary_to_term"
+pattern = '(:erlang\.binary_to_term|Plug\.Crypto\.non_executable_binary_to_term)\s*\('
+exclude = ':safe|non_executable'
+category = "security"
+severity = "high"
+message = "binary_to_term on untrusted data can create atoms and run functions"
+fix = "pass [:safe] (or use Plug.Crypto.non_executable_binary_to_term), or exchange JSON instead"
+cwe = "CWE-502"
+effort = 20
+skip_tests = true
+explain = ":erlang.binary_to_term decodes any Erlang term, including new atoms (which are never garbage-collected, so a flood of them crashes the VM) and anonymous functions that run when called. On data from a cookie, a request or another service, that is a denial of service at least and code execution at worst. The [:safe] option refuses new atoms and functions, and Plug.Crypto.non_executable_binary_to_term also refuses functions; terms you wrote yourself, read back from your own storage, are a false positive."
+bad = 'state = :erlang.binary_to_term(Base.decode64!(cookie))'
+good = 'state = Plug.Crypto.non_executable_binary_to_term(Base.decode64!(cookie), [:safe])'
+
+[[rule]]
+id = "ex-atom-from-input"
+languages = ["Elixir"]
+needle = "to_atom"
+pattern = '(^|[^\w.])(String\.to_atom|List\.to_atom|:erlang\.binary_to_atom|:erlang\.list_to_atom)\s*\('
+category = "security"
+severity = "medium"
+message = "Atoms are never garbage-collected: creating them from input can exhaust the atom table and crash the VM"
+fix = "use String.to_existing_atom, or map the input onto known atoms"
+cwe = "CWE-400"
+effort = 10
+skip_tests = true
+explain = "The BEAM's atom table has a fixed size (about a million by default) and atoms are never freed. Turning request parameters, JSON keys or file contents into atoms lets anyone fill the table, and the whole node crashes when it's full. String.to_existing_atom only accepts atoms that already exist, and a case or Map.fetch over allowed values is clearer still. Converting a fixed, small set of compile-time strings is a false positive."
+bad = 'field = String.to_atom(params["sort"])'
+good = 'field = String.to_existing_atom(params["sort"])'
+
+[[rule]]
+id = "ex-raw-html"
+languages = ["Elixir"]
+needle = "raw("
+pattern = '(^|[^\w.])(raw|Phoenix\.HTML\.raw)\s*\('
+category = "security"
+severity = "medium"
+message = "raw/1 marks the string as safe HTML: cross-site scripting if any part comes from users"
+fix = "render the value normally so Phoenix escapes it, or sanitize it first (e.g. HtmlSanitizeEx)"
+cwe = "CWE-79"
+effort = 15
+skip_tests = true
+explain = "Phoenix escapes everything rendered in a template unless it's wrapped in raw/1, which tells it the HTML is already safe. If the string holds user content (a comment, a profile field, a filename), any <script> or onerror= in it runs in other users' browsers. Rendering markdown you converted yourself through a sanitizer, or static HTML from the code, is a false positive."
+bad = 'raw(comment.body)'
+good = 'content_tag(:p, comment.body)'
+
+[[rule]]
+id = "ex-tls-off"
+languages = ["Elixir"]
+needle = "verify_none"
+pattern = 'verify:\s*:verify_none'
+category = "security"
+severity = "high"
+message = "TLS certificate verification disabled"
+fix = "use verify: :verify_peer with cacerts: :public_key.cacerts_get() (or CAStore)"
+cwe = "CWE-295"
+effort = 10
+skip_tests = true
+explain = "verify: :verify_none in :ssl, :httpc, Hackney, Finch, Mint or Req options accepts any certificate, so anyone on the network path can impersonate the server and read or change the traffic. Since OTP 25 :public_key.cacerts_get() gives the system's CA store, and CAStore covers older versions. Connections to a local test server inside a test are a false positive."
+bad = 'Req.get!(url, connect_options: [transport_opts: [verify: :verify_none]])'
+good = 'Req.get!(url, connect_options: [transport_opts: [verify: :verify_peer, cacerts: :public_key.cacerts_get()]])'
+
+# ---- Crypto ----
+
+[[rule]]
+id = "ex-weak-hash"
+languages = ["Elixir"]
+needle = ":crypto"
+pattern = ':crypto\.(hash|mac)\(\s*(:hmac\s*,\s*)?:(md5|sha|md4)\s*,'
+category = "security"
+severity = "medium"
+message = "MD5/SHA-1 are broken for security use"
+fix = "use :crypto.hash(:sha256, data), or Argon2/Bcrypt (comeonin) for passwords"
+cwe = "CWE-328"
+effort = 10
+explain = ":crypto.hash(:md5, ...) and :crypto.hash(:sha, ...) (SHA-1) have practical collision attacks, and both are far too fast for hashing passwords: a leaked table is cracked by brute force. Use SHA-256 for integrity and Argon2, Bcrypt or Pbkdf2 from comeonin for passwords. MD5 as a non-security checksum (an ETag or cache key) is a false positive."
+bad = 'digest = :crypto.hash(:md5, password)'
+good = 'hash = Argon2.hash_pwd_salt(password)'
+
+[[rule]]
+id = "ex-insecure-random"
+languages = ["Elixir"]
+pattern = '(^|[^\w.])(:rand\.(uniform|bytes)|Enum\.random|Enum\.take_random)\s*\('
+also = ["token", "secret", "password", "salt", "nonce", "session", "otp", "key", "code"]
+category = "security"
+severity = "medium"
+message = ":rand and Enum.random are predictable"
+fix = "use :crypto.strong_rand_bytes(n) |> Base.url_encode64()"
+cwe = "CWE-338"
+effort = 10
+skip_tests = true
+explain = ":rand and Enum.random use a fast pseudo-random generator meant for simulations and sampling. Its output can be predicted from a few observed values, so tokens, reset codes, session ids or salts made with it can be guessed. :crypto.strong_rand_bytes reads the operating system's secure generator. The rule only fires when a secret-sounding word is on the line; shuffling or sampling unrelated to secrets is a false positive."
+bad = 'token = Enum.map(1..32, fn _ -> :rand.uniform(9) end) |> Enum.join()'
+good = 'token = :crypto.strong_rand_bytes(32) |> Base.url_encode64(padding: false)'
+
+# ---- Smells and debt ----
+
+[[rule]]
+id = "ex-debug-output"
+languages = ["Elixir"]
+pattern = '(^|[^\w.])(IO\.inspect|IO\.puts|dbg)\s*\(|\|>\s*(IO\.inspect|dbg)(\s|\(|$)'
+category = "smell"
+severity = "low"
+message = "Debug output left in code"
+fix = "remove it, or use Logger with a level"
+effort = 2
+skip_tests = true
+per_file = true
+explain = "IO.inspect, IO.puts and dbg are the usual print-debugging tools; left in production code they clutter logs with unstructured output, can print secrets, and bypass Logger's levels and metadata. Logger.debug can be turned off per environment. Mix tasks, scripts and CLI entry points print on purpose, which is a false positive."
+bad = '''
+user
+|> IO.inspect(label: "user")
+|> Accounts.update(attrs)'''
+good = '''
+Logger.debug("updating user #{user.id}")
+Accounts.update(user, attrs)'''
+
+[[rule]]
+id = "ex-iex-pry"
+languages = ["Elixir"]
+needle = "IEx"
+pattern = '(^|[^\w.])(IEx\.pry|require\s+IEx)'
+category = "smell"
+severity = "medium"
+message = "IEx.pry breakpoint left in code"
+fix = "remove it before committing"
+effort = 2
+explain = "IEx.pry stops the process and waits for someone at an IEx console to continue it. In a release or under load nobody is there, so the request (or GenServer) hangs until it times out. It's always a leftover from a debugging session."
+bad = '''
+require IEx
+IEx.pry()'''
+good = '# the breakpoint was removed after debugging'
+
+[[rule]]
+id = "ex-credo-disable"
+languages = ["Elixir"]
+needle = "credo:disable"
+# Only bare disables: naming the check (and why) is the fix.
+pattern = 'credo:disable-for-(this-file|next-line|previous-line|lines:\s*\d+)\s*$'
+match = "raw"
+category = "debt"
+severity = "info"
+message = "Credo check disabled without naming it"
+fix = "fix the issue, or name the check and say why"
+effort = 2
+explain = "credo:disable-for-this-file, -for-next-line and -for-lines switch off Credo's checks, usually to get a warning out of the way. Each one hides a design or style issue the team agreed to check for. Naming the specific check and the reason keeps the exception narrow and reviewable; a generated file is a fair exception."
+bad = '# credo:disable-for-this-file'
+good = '# credo:disable-for-next-line Credo.Check.Refactor.Nesting -- mirrors the protocol spec'

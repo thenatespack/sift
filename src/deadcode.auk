@@ -2,7 +2,7 @@
 /// that can't be called from outside are considered, by each language's own rules:
 ///   Python `_name` · JavaScript/TypeScript functions not exported · Auk `fn` without `pub` ·
 ///   Rust free `fn` without `pub` · Go lowercase free functions · Java, C#, Kotlin `private` ·
-///   C/C++ `static` · Swift and PHP `private`.
+///   C/C++ `static` · Swift and PHP `private` · Elixir `defp`.
 /// A name used anywhere else, even in a string or a comment, counts as used: reflection and
 /// callbacks by name are common, and a false "delete this" is worse than a missed one.
 
@@ -50,6 +50,7 @@ fn private(lang: model.Lang, name: str, line: str, before: str, all: [str]): boo
         (t.starts_with("private ") || t.contains(" private ")) && !before.trim().starts_with("@") &&
           !before.trim().starts_with("[")
       "C" | "C++" => top && t.starts_with("static ")
+      "Elixir" => t.starts_with("defp ") || t.starts_with("defmacrop ")
       _ => false
     }
     Config => false

@@ -2,7 +2,7 @@
 
 One pass over a codebase for **code quality, code smells, tech debt and security
 vulnerabilities**, written in Auk. Reads Python, JavaScript, TypeScript, Rust and Auk out of the box, plus Go,
-Java, C, C++, C#, Kotlin, Ruby, PHP, Metal, Swift, shell scripts, Dockerfiles, Terraform,
+Java, C, C++, C#, Kotlin, Ruby, PHP, Elixir, Metal, Swift, shell scripts, Dockerfiles, Terraform,
 Kubernetes manifests and GitHub Actions workflows through bundled
 [extensions](#extensions), or any language you add. It also scans config files (`.env`, YAML,
 JSON, TOML…) for committed secrets, and git history for secrets that were removed but never rotated.
@@ -74,9 +74,9 @@ severity.
 **Dead code** is a function that can only be called from its own file or module and isn't
 mentioned anywhere in the scanned files, by each language's own rules: Python `_name`,
 JavaScript/TypeScript functions not exported, Auk `fn` without `pub`, Rust free `fn` without
-`pub`, Go lowercase free functions, `private` methods in Java, C#, Kotlin, Swift and PHP, and
-C/C++ `static` functions. A name used anywhere else, even in a string or a comment, counts as
-used, so callbacks by name aren't flagged.
+`pub`, Go lowercase free functions, `private` methods in Java, C#, Kotlin, Swift and PHP,
+C/C++ `static` functions and Elixir `defp`. A name used anywhere else, even in a string or a
+comment, counts as used, so callbacks by name aren't flagged.
 
 Test code (test files, Auk `test` blocks, Rust `#[cfg(test)]`/`#[test]` items) is exempt from rules that are normal there.
 `node_modules`, `.venv`, `dist`, `build`, `vendor`, `_vendor` and hidden folders are skipped.
@@ -285,7 +285,7 @@ Add languages, add or change rules, and switch rules off with TOML files. No reb
 needed. Sift loads, in this order:
 
 1. The **built-in extensions**: the files in `extensions/` (Go, Java, C, C++, C#, Kotlin,
-   Ruby, PHP, Metal, Swift, Shell, Dockerfile, Terraform, Kubernetes, GitHub Actions), compiled into sift by `scripts/bundle_extensions.py`
+   Ruby, PHP, Elixir, Metal, Swift, Shell, Dockerfile, Terraform, Kubernetes, GitHub Actions), compiled into sift by `scripts/bundle_extensions.py`
    (`install.sh` runs it). After editing one, reinstall.
 2. `~/.config/sift/extensions/*.toml`: yours, for every project.
 3. `<scanned folder>/.sift/extensions/*.toml`: the project's own, so they can be committed
@@ -313,6 +313,7 @@ extensions runs no code.
 - **GitHub Actions** (`github-actions.toml`; `.github/workflows/*.yml`, `action.yml`): script injection from `${{ github.event… }}`, third-party actions not pinned to a SHA, `pull_request_target`, `permissions: write-all`, `secrets: inherit`, `::set-env`
 - **Ruby** (`ruby.toml`; `.rb .rake .gemspec`, `Rakefile`, `Gemfile`): `eval`/`instance_eval` of strings, `send` with request input, interpolated shell commands (`system`, backticks, `%x`, `IO.popen`, `Open3`), interpolated SQL in `where`/`find_by_sql`/`execute`, `Marshal.load`, `YAML.load`, `VERIFY_NONE`, MD5/SHA-1, `rand` secrets, `html_safe`/`raw`, `binding.pry`/`byebug`, `puts`, `rescue Exception`, empty `rescue`/`rescue nil`, `rubocop:disable`
 - **PHP** (`php.toml`; `.php .phtml`): `eval`, `system`/`exec`/`shell_exec`/`passthru`/`popen` and backticks with variables, SQL built with `.` or `"$var"`, `unserialize`, `include`/`require` of a variable, MD5/SHA-1 passwords, `rand`/`mt_rand`/`uniqid` secrets, cURL/Guzzle TLS checks off, echoing `$_GET`/`$_POST`, `extract($_POST)`, `var_dump`/`print_r`/`dd`, `@` error suppression, empty catch
+- **Elixir** (`elixir.toml`; `.ex .exs`): `Code.eval_string`/`EEx.eval_string`, shell commands (`System.shell`, `:os.cmd`, `System.cmd("sh", ...)`), interpolated SQL in `Repo.query`/`fragment`, `:erlang.binary_to_term` without `:safe`, `String.to_atom` on input, `raw/1` in Phoenix, `verify: :verify_none`, MD5/SHA-1, `:rand` secrets, `IO.inspect`/`dbg`, `IEx.pry`, bare `credo:disable`
 - **C#** (`csharp.toml`; `.cs`): SQL concatenation and interpolation (`SqlCommand`, `CommandText`, `FromSqlRaw`), `Process.Start` with cmd/sh/PowerShell, `BinaryFormatter` and `TypeNameHandling`, MD5/SHA-1, `System.Random` secrets, certificate validation callbacks returning true, empty catch, `catch (Exception)`, `Console.WriteLine`, `#pragma warning disable`/`SuppressMessage`
 - **Kotlin** (`kotlin.toml`; `.kt .kts`): `Runtime.exec` and shell `ProcessBuilder`, SQL templates in `rawQuery`/`execSQL`/`createQuery`, `!!`, MD5/SHA-1, `Random` secrets, trust-all `TrustManager`/`HostnameVerifier`, empty catch, `println`, `@Suppress`, `TODO()`
 - **Terraform** (`terraform.toml`; `.tf .tfvars`): ingress from `0.0.0.0/0`, public S3/GCS buckets, encryption off, `publicly_accessible = true`, hard-coded credentials, `*` IAM actions and resources, logging off, git module sources without `?ref=`. Secrets are still checked in these files
