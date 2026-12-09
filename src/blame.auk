@@ -44,6 +44,12 @@ fn civil(days: int): (int, int, int) {
 }
 
 /// "YYYY-MM-DD" for a Unix time in seconds.
+/// UTC time in ISO 8601: `2026-12-08T18:50:12Z`.
+pub fn iso(secs: int): str {
+  let t = ((secs % 86400) + 86400) % 86400
+  "{date(secs)}T{t / 3600:02}:{t % 3600 / 60:02}:{t % 60:02}Z"
+}
+
 pub fn date(secs: int): str {
   let (y, m, d) = civil(secs / 86400)
   "{y:04}-{m:02}-{d:02}"

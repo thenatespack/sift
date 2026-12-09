@@ -129,11 +129,27 @@ const app = document.getElementById("app");
 document.title = `Sift · ${S.root}`;
 
 const langs = Object.entries(S.languages).map(([k, v]) => `${k} ${v}`).join(" · ");
+// When the scan ran, and the commit it describes (linked when the repository is known).
+function scanLine() {
+  const sc = S.scan || {};
+  const parts = [];
+  if (sc.time) parts.push(`Scanned ${new Date(sc.time).toLocaleString()} (${sc.time.slice(0, 16).replace("T", " ")} UTC)`);
+  const kids = parts.length ? [parts.join("")] : [];
+  if (sc.commit) {
+    const label = (sc.branch ? `${sc.branch} @ ` : "") + sc.short_commit;
+    const url = DATA.repo_url ? `${DATA.repo_url}/commit/${sc.commit}` : "";
+    if (kids.length) kids.push(" · ");
+    kids.push(url ? el("a", { href: url, class: "mono", title: sc.commit }, label) : el("span", { class: "mono", title: sc.commit }, label));
+    if (sc.dirty) kids.push(el("span", { title: "Tracked files had changes that weren't committed, so the scan doesn't match this commit exactly." }, " + uncommitted changes"));
+  }
+  return el("div", { class: "sub" }, ...kids);
+}
 app.append(el("header", {},
   el("div", { class: `grade g-${S.grade}` }, S.grade),
   el("div", {},
     el("h1", {}, `${S.root}: code health ${S.overall}/100`),
-    el("div", { class: "sub", title: S.path }, `${S.root} · ${S.files} files · ${S.loc.toLocaleString()} lines of code · ${S.functions} functions · ${langs}`))));
+    el("div", { class: "sub", title: S.path }, `${S.root} · ${S.files} files · ${S.loc.toLocaleString()} lines of code · ${S.functions} functions · ${langs}`),
+    scanLine())));
 
 const cards = el("div", { class: "cards" });
 for (const c of S.cats) {
@@ -272,6 +288,33 @@ if (C.length) {
     el("div", { class: "sub", style: "margin:-6px 0 8px" },
       `Complex files changed often in the last ${S.churn_months} months, ranked by commits × complexity: where bugs tend to come from, and where refactoring pays off most.`),
     list));
+}
+
+// ---- Tests and coverage ----
+const T = S.tests || {};
+if (T.tests || T.coverage) {
+  const pc = p => p >= 80 ? "var(--ok, #2f855a)" : p >= 50 ? "#b7791f" : "#c53030";
+  const parts = [el("div", { class: "sub", style: "margin:-6px 0 8px" },
+    `${T.tests} test${T.tests === 1 ? "" : "s"} in ${T.test_files} file${T.test_files === 1 ? "" : "s"}` +
+    (T.skipped ? ` (${T.skipped} skipped)` : "") +
+    (T.functions ? ` · ${T.referenced_percent.toFixed(0)}% of functions are named in tests` : ""))];
+  const cv = T.coverage;
+  if (cv) {
+    parts.push(el("div", { class: "big" }, el("span", { style: `color:${pc(cv.percent)}` }, `${cv.percent.toFixed(1)}%`),
+      el("small", {}, ` of ${cv.lines} lines run by the tests` +
+        (cv.diff_lines ? ` · changed lines ${cv.diff_percent.toFixed(1)}% (${cv.diff_covered}/${cv.diff_lines})` : "") +
+        (cv.files_missing ? ` · ${cv.files_missing} files not in the report` : ""))));
+    parts.push(el("div", { class: "meter", style: "margin:6px 0 12px" }, el("div", { style: `width:${cv.percent}%;background:${pc(cv.percent)}` })));
+    const low = cv.files.filter(f => f.percent < 100);
+    if (low.length) parts.push(el("table", { class: "mini" }, el("thead", {}, el("tr", {},
+      ...["Least covered", "Lines", ""].map(h => el("th", {}, h)))),
+      el("tbody", {}, ...low.map(f => el("tr", {},
+        el("td", { class: "loc mono" }, f.path), el("td", { class: "mono" }, `${f.covered}/${f.lines}`),
+        el("td", { style: "width:30%" }, el("div", { class: "meter", title: `${f.percent.toFixed(1)}%` },
+          el("div", { style: `width:${Math.max(2, f.percent)}%;background:${pc(f.percent)}` }))))))));
+    parts.push(el("div", { class: "sub", style: "margin-top:8px" }, `From ${cv.sources.join(", ")}`));
+  }
+  app.append(el("div", { class: "card trendcard" }, el("h2", {}, "Tests and coverage"), ...parts));
 }
 
 // ---- Scope: findings narrowed to new ones, a branch or an author ----

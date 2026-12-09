@@ -26,7 +26,7 @@ fn indent_of(s: str): int = s.len() - s.trim_start().len()
 
 /// Whether the function defined on `line` (its raw text, and the code line before it) can only
 /// be called from inside its own module or file.
-fn private(lang: model.Lang, name: str, line: str, before: str, all: [str]): bool {
+pub fn private(lang: model.Lang, name: str, line: str, before: str, all: [str]): bool {
   let t = line.trim()
   let top = indent_of(line) == 0
   match lang {

@@ -162,3 +162,26 @@ test "log parsing" {
   assert c.authors.get("a.py") == some(2)
   assert c.commits.get("b.py") == some(1)
 }
+
+/// The checked-out commit of the repository at `top`: hash, branch and uncommitted changes
+/// to tracked files. `branch` is used when HEAD is detached (CI checkouts).
+pub fn head(top: str, time: str, branch: str): model.ScanInfo uses proc {
+  let commit = (proc.run("git", ["-C", top, "rev-parse", "HEAD"]) else "").trim()
+  if commit == "" { return model.ScanInfo { time, ..model.NO_SCAN } }
+  let b = (proc.run("git", ["-C", top, "symbolic-ref", "--quiet", "--short", "HEAD"]) else "").trim()
+  let st = proc.run("git", ["-C", top, "status", "--porcelain", "--untracked-files=no"]) else ""
+  model.ScanInfo {
+    time,
+    commit,
+    short_commit: commit[0..min(8, commit.len())],
+    branch: if b != "" { b } else { branch },
+    dirty: st.trim() != "",
+  }
+}
+
+/// `main @ 63db0ac4 (uncommitted changes)`, or "" outside git.
+pub fn describe(s: model.ScanInfo): str {
+  if s.commit == "" { return "" }
+  let at = if s.branch != "" { "{s.branch} @ {s.short_commit}" } else { s.short_commit }
+  if s.dirty { "{at} (uncommitted changes)" } else { at }
+}

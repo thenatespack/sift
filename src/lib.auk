@@ -15,6 +15,7 @@ pub struct Options {
   severity: {str: model.Sev},  // rule id -> severity to use instead
   extensions: [str],           // extension files or folders to load after the built-in ones
   user_extensions: bool,       // also ~/.config/sift/extensions and <path>/.sift/extensions
+  coverage: [str],             // coverage reports to read (LCOV, Cobertura, Go, JaCoCo)
 }
 
 pub let DEFAULTS = Options {
@@ -24,6 +25,7 @@ pub let DEFAULTS = Options {
   severity: {},
   extensions: [],
   user_extensions: false,
+  coverage: [],
 }
 
 /// A scan's results.
@@ -55,6 +57,7 @@ pub fn scan(path: str, o: Options): Report! uses fs, env, proc {
   if !fs.exists(path) { return fail("no such file or directory: {path}") }
   let abs = scan.absolute(path)
   let reg = ext.load(ext.discover(abs, o.extensions, o.user_extensions))
+  let cov = coverage.load(o.coverage)?
   let an = scan.analyze(path, abs, reg, scan.Settings {
     limits: o.limits,
     ignore: o.ignore,
@@ -62,9 +65,19 @@ pub fn scan(path: str, o: Options): Report! uses fs, env, proc {
     severity: o.severity,
     require_reason: false,
     cache: false,
+    coverage: cov,
+    jobs: 0,
   }, {})
   Report {
-    summary: score.summarize(scan.project_name(abs), abs, an.srcs, an.findings, an.nfuncs),
+    summary: score.Summary {
+      tests: an.tests,
+      // The commit; library callers without the `time` effect get no timestamp.
+      scan: match blame.repo_root(abs) {
+        some(t) => vcs.head(t, "", "")
+        none => model.NO_SCAN
+      },
+      ..score.summarize(scan.project_name(abs), abs, an.srcs, an.findings, an.nfuncs),
+    },
     findings: report.ordered(an.findings),
     sources: an.srcs,
     functions: an.funcs_per_file,
@@ -86,6 +99,8 @@ pub fn check(name: str, text: str): [model.Finding] {
       severity: {},
       require_reason: false,
       cache: false,
+      coverage: [],
+      jobs: 1,
     }, {}).findings,
   )
 }
@@ -124,6 +139,8 @@ pub fn sarif(r: Report): str = sarif.render(sarif.Input {
   cwes: ext.cwes(r.registry),
   paths: {},
   blames: {},
+  scan: r.summary.scan,
+  repo_url: "",
   help: {
     var m: {str: str} = {}
     for k, d in explain.docs_for(r.findings, r.registry) { m[k] = d.help }

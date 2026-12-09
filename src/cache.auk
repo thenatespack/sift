@@ -33,11 +33,14 @@ fn fnv2(s: str): str {
 /// A file's content hash; the path and language are part of it, since both change the result.
 pub fn hash(s: model.Source): str = fnv2("{s.path}\n{s.lang.name()}\n" + s.lines.join("\n"))
 
+/// Bump when built-in per-file checks change, so cached results from older checks are dropped.
+let CHECKS_REVISION = "2"  // 2: test-quality checks
+
 /// Everything besides a file's text that changes its analysis.
 pub fn key(reg: ext.Registry, lim: checks.Limits): str {
   let rs = Value.List(ext.all_rules(reg).map(r => r.to_value()))
   let ls = Value.List(reg.langs.map(l => l.to_value()))
-  fnv2("{report.VERSION}\n{json.str(rs)}\n{json.str(ls)}\n{json.str(lim.to_value())}")
+  fnv2("{report.VERSION}/{CHECKS_REVISION}\n{json.str(rs)}\n{json.str(ls)}\n{json.str(lim.to_value())}")
 }
 
 /// The cached entries for `key` in the scanned folder `root`, or none.

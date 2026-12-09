@@ -38,6 +38,8 @@ pub struct Input {
   paths: {str: str},  // display path -> path from the repository's top
   blames: {str: blame.Blame},
   help: {str: str},   // rule -> Markdown documentation (sift explain)
+  scan: model.ScanInfo,
+  repo_url: str,      // the repository's web URL, "" when unknown
 }
 
 pub fn render(i: Input): str {
@@ -131,7 +133,19 @@ pub fn render(i: Input): str {
       obj([("%SRCROOT%", obj([("description", text("The repository's top folder"))]))]),
     ),
     ("results", Value.List(results)),
-  ])
+  ] + if i.scan.time != "" {
+    [("invocations", Value.List([obj([("executionSuccessful", Value.Bool(true)), ("startTimeUtc", s(i.scan.time))])]))]
+  } else {
+    []
+  } + if i.scan.commit != "" && i.repo_url != "" {
+    [(
+      "versionControlProvenance",
+      Value.List([obj([("repositoryUri", s(i.repo_url)), ("revisionId", s(i.scan.commit))] +
+        if i.scan.branch != "" { [("branch", s(i.scan.branch))] } else { [] })]),
+    )]
+  } else {
+    []
+  })
   json.pretty(
     obj([
       ("$schema", s("https://json.schemastore.org/sarif-2.1.0.json")),
@@ -162,6 +176,14 @@ test "sarif shape" {
     paths: {"src/app.py": "svc/src/app.py"},
     blames: {},
     help: {"py-eval": "**eval() runs arbitrary code**"},
+    scan: model.ScanInfo {
+      time: "2026-12-08T18:50:12Z",
+      commit: "63db0ac4e1",
+      short_commit: "63db0ac4",
+      branch: "main",
+      dirty: false,
+    },
+    repo_url: "https://github.com/acme/svc",
   })
   let v = json.parse(out)?
   let txt = json.str(v)
@@ -171,4 +193,12 @@ test "sarif shape" {
   assert txt.contains("\"security-severity\":\"8.0\"")
   assert txt.contains("external/cwe/cwe-95")
   assert txt.contains("eval() runs arbitrary code**")
+  assert txt.contains("\"startTimeUtc\":\"2026-12-08T18:50:12Z\"")
+  assert txt.contains("\"revisionId\":\"63db0ac4e1\"")
+  assert txt.contains("\"branch\":\"main\"")
+}
+
+test "iso times" {
+  assert blame.iso(0) == "1970-01-01T00:00:00Z"
+  assert blame.iso(1796755812) == "2026-12-08T18:50:12Z"
 }

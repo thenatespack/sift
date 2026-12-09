@@ -92,6 +92,27 @@ pub fn render(i: Input): str {
   )
   o.push("")
 
+  // Tests and coverage.
+  let t = s.tests
+  var tl: [str] = []
+  if t.tests > 0 || t.coverage is some(_) {
+    tl.push("**Tests:** {t.tests} in {plural(t.test_files, "file", "files")}" + if t.skipped > 0 { " ({t.skipped} skipped)" } else { "" })
+  }
+  match t.coverage {
+    some(cs) => {
+      var c = "**Coverage:** {cs.percent:.1}% of lines"
+      if cs.diff_lines > 0 { c = c + " · **changed lines: {cs.diff_percent:.1}%** ({cs.diff_covered}/{cs.diff_lines})" }
+      tl.push(c)
+    }
+    none => if t.functions > 0 && t.tests > 0 {
+      tl.push("{t.referenced_percent:.0}% of functions are named in tests")
+    }
+  }
+  if tl.len() > 0 {
+    o.push(tl.join(" · "))
+    o.push("")
+  }
+
   if fs_.len() > 0 {
     let shown = if i.limit > 0 { fs_.take(i.limit) } else { fs_ }
     o.push("| | Where | Finding | Rule |")
@@ -127,7 +148,9 @@ pub fn render(i: Input): str {
     }
   }
   o.push("")
-  o.push("<sub>Sift {report.VERSION} · {s.files} files · {s.loc} lines of code · `sift explain <rule>` for details</sub>")
+  let at = report.scanned(s.scan)
+  let stamp = if at != "" { "{at} · " } else { "" }
+  o.push("<sub>Sift {report.VERSION} · {stamp}{s.files} files · {s.loc} lines of code · `sift explain <rule>` for details</sub>")
   o.join("\n") + "\n"
 }
 

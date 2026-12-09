@@ -39,6 +39,13 @@ pub let STRUCTURAL = [
   "unused-suppression",
   "unknown-suppression",
   "suppression-no-reason",
+  "test-no-assert",
+  "test-tautology",
+  "test-weak-assert",
+  "test-swallows-failures",
+  "test-skipped",
+  "untested-function",
+  "uncovered-function",
 ]
 
 fn id_char(c: char): bool = c.is_alpha() || c.is_digit() || c == '-' || c == '_' || c == '*' || c == '.'

@@ -17,6 +17,8 @@ pub struct Config {
   churn_months: int,  // how far back change hotspots look (0: off)
   require_reason: bool,  // suppression comments must say why after `--`
   cache: bool,           // reuse unchanged files' results from .sift/cache
+  coverage: [str],       // coverage reports, relative to the config file ([]: look in the usual places)
+  min_coverage: float,   // fail when line coverage is below this percentage (0: off)
 }
 
 pub let DEFAULT = Config {
@@ -34,6 +36,8 @@ pub let DEFAULT = Config {
   churn_months: 12,
   require_reason: false,
   cache: true,
+  coverage: [],
+  min_coverage: 0.0,
 }
 
 pub let NAME = ".sift.toml"
@@ -76,6 +80,8 @@ pub fn parse(text: str, file: str): Config! {
       "churn_months",
       "require_reason",
       "cache",
+      "coverage",
+      "min_coverage",
     ],
     "the file",
   )?
@@ -128,6 +134,15 @@ pub fn parse(text: str, file: str): Config! {
     churn_months: ext.get_int(top, "churn_months", 12)?,
     require_reason: ext.get_bool(top, "require_reason", false)?,
     cache: ext.get_bool(top, "cache", true)?,
+    coverage: (ext.get_strs(top, "coverage")?).map(
+      p => if p.starts_with("/") { p } else { dir_of(file) + "/" + p },
+    ),
+    min_coverage: match top.get("min_coverage") {
+      none => 0.0
+      some(Value.Int(n)) => float(n)
+      some(Value.Float(x)) => x
+      some(_) => return fail("`min_coverage` must be a number (a percentage)")
+    },
   }
 }
 
@@ -188,6 +203,13 @@ require_reason = false
 
 # Reuse unchanged files' results from .sift/cache (it keeps itself out of git).
 cache = true
+
+# Coverage reports from your test runner (LCOV, Cobertura XML, Go cover profile, JaCoCo XML).
+# Without this, Sift looks for coverage/lcov.info, coverage.xml, coverage.out and the like.
+# coverage = ["coverage/lcov.info"]
+
+# Fail when line coverage is below this percentage (0: off).
+# min_coverage = 80
 
 [limits]
 complexity = 10        # cyclomatic complexity per function

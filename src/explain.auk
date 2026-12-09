@@ -37,6 +37,13 @@ let CHECKS = [
   ("unused-suppression", "debt", "low", "sift:ignore comment that hides nothing"),
   ("unknown-suppression", "debt", "low", "sift:ignore naming a rule that doesn't exist"),
   ("suppression-no-reason", "debt", "low", "sift:ignore without a reason"),
+  ("test-no-assert", "quality", "medium", "Test that asserts nothing"),
+  ("test-tautology", "quality", "medium", "Assertion that is always true"),
+  ("test-weak-assert", "quality", "low", "Test that only checks a result exists"),
+  ("test-swallows-failures", "quality", "medium", "Empty error handler inside a test"),
+  ("test-skipped", "debt", "info", "Skipped or disabled test"),
+  ("untested-function", "quality", "low", "Complex function no test mentions"),
+  ("uncovered-function", "quality", "varies", "Complex function the tests never run"),
 ]
 
 fn doc_for(id: str, own: rules.Rule?): (str, str, str) {

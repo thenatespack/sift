@@ -971,11 +971,105 @@ pub fn builtin(id: str): Doc? = match id {
       config = eval(text)  # sift:ignore py-eval -- text is our own settings file
       """,
   })
+  "test-no-assert" => some(Doc {
+    text: "The test runs code but never checks a result, so it passes as long as nothing throws: a function returning the wrong value, or nothing, still goes green and inflates coverage. Assertions, expect(...), t.Error/t.Fatal, pytest.raises, should_panic and helper functions in the same file that assert all count. A smoke test that only checks the call doesn't crash is a fair exception; say so with a sift:ignore and a reason.",
+    bad: r"""
+      def test_checkout():
+          checkout(cart, card)
+      """,
+    good: r"""
+      def test_checkout():
+          receipt = checkout(cart, card)
+          assert receipt.total == 42
+      """,
+  })
+  "test-tautology" => some(Doc {
+    text: "An assertion that compares a value with itself or checks a constant (assert True, expect(true).toBe(true), assertEquals(x, x)) can't fail whatever the code does. It's usually a placeholder or a copy-paste slip, and it makes a test look like it checks something. Compare the code's result with an independently known expected value.",
+    bad: r"""
+      test("total", () => {
+        const t = total(cart);
+        expect(t).toBe(t);
+      });
+      """,
+    good: r"""
+      test("total", () => {
+        expect(total(cart)).toBe(42);
+      });
+      """,
+  })
+  "test-weak-assert" => some(Doc {
+    text: "Every assertion in the test only checks that a result exists or is truthy (is not None, toBeDefined(), assertNotNull, a bare assert x). A wrong value passes just as well as the right one. Check the actual value, or the fields that matter; a test whose whole point is that a lookup finds something is a fair exception.",
+    bad: r"""
+      def test_parse():
+          result = parse("2024-01-31")
+          assert result is not None
+      """,
+    good: r"""
+      def test_parse():
+          assert parse("2024-01-31") == date(2024, 1, 31)
+      """,
+  })
+  "test-swallows-failures" => some(Doc {
+    text: "An empty except, catch or rescue inside a test catches the assertion error (or the exception from the code under test) and lets the test pass. The test can never fail through that path. To test that something raises, use pytest.raises, assertThrows, expect(...).toThrow() or assert_raise; otherwise let the error fail the test.",
+    bad: r"""
+      def test_refund():
+          try:
+              assert refund(order) == 10
+          except Exception:
+              pass
+      """,
+    good: r"""
+      def test_refund():
+          assert refund(order) == 10
+      """,
+  })
+  "test-skipped" => some(Doc {
+    text: "A skipped or disabled test (@skip, it.skip, xit, #[ignore], @Disabled, t.Skip) runs nothing, but it still reads like coverage. Skips tend to outlive the reason for them. Fix the test, delete it, or link the issue that tracks it in the skip reason.",
+    bad: r"""
+      @pytest.mark.skip
+      def test_refund():
+          assert refund(order) == 10
+      """,
+    good: r"""
+      def test_refund():
+          assert refund(order) == 10
+      """,
+  })
+  "untested-function" => some(Doc {
+    text: "Without a coverage report, Sift estimates test reach from names: this function has several branches (complexity 5 or more) and no test anywhere mentions it. It's only reported when the project has tests, and not for private helpers, which are usually tested through their callers. A coverage report (--coverage) replaces the estimate with facts: see uncovered-function.",
+    bad: r"""
+      # pricing.py: shipping() has 6 branches; no test file mentions `shipping`
+      def shipping(country, weight, express): ...
+      """,
+    good: r"""
+      # tests/test_pricing.py
+      def test_shipping_express_us():
+          assert shipping("US", 12, True) == 40
+      """,
+  })
+  "uncovered-function" => some(Doc {
+    text: "The coverage report shows that none of this function's body runs during the tests, and it has several branches (complexity 5 or more), so its bugs would ship unnoticed. It's medium when the complexity is over the limit. Coverage reports go stale: regenerate the report before trusting this, and remember that running code isn't the same as checking it (see test-no-assert).",
+    bad: r"""
+      # coverage.xml: lines 12-30 of discount() have hits="0"
+      def discount(tier, amount): ...
+      """,
+    good: r"""
+      def test_discount_gold_over_1000():
+          assert discount("gold", 1500) == 20
+      """,
+  })
   _ => none
 }
 
 /// Every built-in rule and structural check that must have a doc.
 let DOCUMENTED = [
+  "test-no-assert",
+  "test-tautology",
+  "test-weak-assert",
+  "test-swallows-failures",
+  "test-skipped",
+  "untested-function",
+  "uncovered-function",
   "secret-aws-key",
   "secret-private-key",
   "secret-github-token",

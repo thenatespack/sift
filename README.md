@@ -59,7 +59,7 @@ scans don't use git (no blame, history or `--since`).
 ## What it checks
 
 - **Security**: Secrets (AWS, GitHub, Slack, Stripe, Google keys, private keys, JWTs, credentials in URLs, hard-coded passwords, `.env` values) · injection (`eval`/`exec`, shell commands, SQL built from strings) · unsafe deserialization (`pickle`, `yaml.load`) · TLS verification off · weak hashes (MD5/SHA-1) · predictable randomness for tokens · XSS sinks (`innerHTML`, `document.write`, `dangerouslySetInnerHTML`) · tokens in `localStorage` · plain-HTTP URLs · Auk FFI bindings and shell calls · Rust `unsafe` without a `// SAFETY:` comment, `transmute`, `static mut`, TLS checks off, `format!`-built SQL
-- **Quality**: Cyclomatic complexity, function length, parameter count, file length, duplicated blocks across files
+- **Quality**: Cyclomatic complexity, function length, parameter count, file length, duplicated blocks across files · tests that can't fail · complex functions no test runs (see [Tests and coverage](#tests-and-coverage))
 - **Code smells**: Deep nesting · bare/empty `except`/`catch` · mutable default args · wildcard imports · globals · `==` vs `===` · `var` · `any` · leftover `console.log`/`debugger`/`peek` · Auk `!` unwraps · Rust `unwrap()`, `panic!`, `dbg!`, `mem::forget` · mixed indentation · long lines
 - **Tech debt**: `TODO`/`FIXME`/`HACK`/`XXX`/`BUG` notes · commented-out code · checker suppressions (`@ts-ignore`, `eslint-disable`, `# type: ignore`, `noqa`) · Rust `#[allow(..)]` · unfilled Auk `??` holes and Rust `todo!`/`unimplemented!` · dead code (private functions nothing uses) · `sift:ignore` comments that hide nothing
 
@@ -145,6 +145,8 @@ blame = true
 churn_months = 12                  # change hotspots look this far back (0: off)
 require_reason = false             # sift:ignore comments must say why after `--`
 cache = true                       # reuse unchanged files' results (.sift/cache)
+coverage = ["coverage/lcov.info"]  # coverage reports (default: look in the usual places)
+min_coverage = 80                  # fail below this line coverage (0: off)
 
 [limits]
 complexity = 10
@@ -161,6 +163,60 @@ duplicate_lines = 6
 
 Ignore patterns: a name matches anywhere (`*.pb.go`, `generated/`), a leading or inner `/`
 anchors to the config's folder (`/docs/`, `src/gen/**`), `**` spans folders.
+
+## Tests and coverage
+
+Sift doesn't run your tests. It checks what they assert, and reads the coverage report your
+test runner already writes.
+
+**Tests that can't fail.** In test code, Sift finds each test (`def test_*`, `func Test*`,
+`#[test]`, `@Test`, `[Fact]`, `it(...)`/`test(...)`, `test "..." do`, Auk `test "..."`) and
+reports:
+
+- `test-no-assert`: the test runs code but checks nothing, so it passes whatever the code
+  returns. Assertions, `expect(...)`, `t.Error`/`t.Fatal`, `pytest.raises`, `should_panic` and
+  helpers in the same file that assert all count.
+- `test-tautology`: an assertion that's always true: `assert True`, `expect(true).toBe(true)`,
+  `assertEquals(x, x)`, `assert total == total`.
+- `test-weak-assert`: every assertion only checks that a result exists (`is not None`,
+  `toBeDefined()`, `assertNotNull`, a bare `assert result`), not that it's right.
+- `test-swallows-failures`: an empty `except`/`catch`/`rescue` inside a test, which catches
+  the failing assertion and passes.
+- `test-skipped`: `@skip`, `it.skip`, `xit`, `#[ignore]`, `@Disabled`, `t.Skip()` and the like.
+
+**Code coverage.** Point Sift at a report, or let it find one in the usual places:
+
+```sh
+go test -coverprofile=coverage.out ./...          # Go
+npx vitest run --coverage --coverage.reporter=lcov # JS/TS: coverage/lcov.info (Jest likewise)
+node --test --experimental-test-coverage --test-reporter=lcov --test-reporter-destination=coverage/lcov.info 'test/**/*.test.js'
+coverage run -m pytest && coverage xml             # Python: coverage.xml
+cargo llvm-cov --lcov --output-path lcov.info      # Rust
+mix test --cover                                   # Elixir, with excoveralls' lcov output
+sift .                                             # or: sift . --coverage path/to/report
+```
+
+LCOV, Cobertura XML, Go cover profiles and JaCoCo XML are read. Report paths are matched to
+the scanned files by their trailing path segments, so CI checkout paths and Go import paths
+work. The scorecard gains two lines:
+
+```
+  Tests      42 tests in 9 files (1 skipped) · 64% of functions named in tests
+  Coverage   78.3% of 1,204 lines · changed lines 50.0% (4/8)  (coverage/lcov.info)
+```
+
+and a complex function (complexity 5 or more) whose body no test runs is an
+`uncovered-function` finding. With `--since`/`--staged`, Sift also reports the coverage of the
+changed lines. `--min-coverage 80` fails the run (exit 1) below 80%: of the changed lines when
+there's a diff, otherwise of the whole project.
+
+**Without a report**, Sift estimates reach from names: the share of functions that test code
+mentions, and an `untested-function` finding for a complex public function no test names.
+That's a hint, not coverage; a report replaces it.
+
+The JSON report has these under `summary.tests`; the Markdown and HTML reports show them too.
+Coverage reports go stale, so regenerate yours before scanning. Running a line isn't checking
+it either, which is what the test checks are for.
 
 ## Change hotspots and trends
 
@@ -237,6 +293,12 @@ scripts to act on. It lists the most severe findings first: low severity and abo
 Adjust it with `--min`, `--limit N` (`--all` for no limit) and `--context N`.
 `--json <file>` writes the same schema, indented, with every finding and file.
 
+Every report records when the scan ran (UTC) and the commit it describes: hash, branch, and
+whether tracked files had uncommitted changes (`dirty`), in which case the scan doesn't match
+the commit exactly. In CI's detached checkouts the branch comes from `GITHUB_HEAD_REF`,
+`GITHUB_REF_NAME` or `CI_COMMIT_REF_NAME`. The terminal, HTML and Markdown reports show it
+under the title; SARIF has it as `invocations[].startTimeUtc` and `versionControlProvenance`.
+
 ```json
 {
   "schema": "sift-report/1",
@@ -244,6 +306,8 @@ Adjust it with `--min`, `--limit N` (`--all` for no limit) and `--context N`.
   "filters": { "min_severity": "low", "limit": 100, "context": 3 },
   "summary": { "overall": 72, "grade": "C", "loc": 4210, "files": 31, "functions": 240,
                "cats": [{ "key": "security", "score": 65, "grade": "D", "count": 3, ... }],
+               "scan": { "time": "2026-12-08T18:50:12Z", "commit": "63db0acd33fd…", "short_commit": "63db0acd",
+                         "branch": "main", "dirty": false },
                "by_sev": { "critical": 0, "high": 2, ... },
                "debt_minutes": 960, "debt_ratio": 0.031, "debt_rating": "A",
                "hotspots": [{ "file": "src/api.py", "penalty": 34, "count": 9 }], ... },
@@ -400,7 +464,8 @@ files in `extensions/` for complete examples.
 - **Output:** `--html` · `--json` · `--sarif` · `--markdown` · `--agent` · `--all` · `--limit N` · `--min <sev>` · `--context N` · `--quiet` · `--brief` · `--show-secrets`
 - **New findings only:** `--since <ref>` · `--staged` · `--baseline <file>` · `--save-baseline <file>` · `--no-baseline` · `--author <name>`
 - **Git:** `--no-blame` · `--no-git` · `--scan-history` · `--history-commits N` · `--record`
-- **Speed:** `--no-cache`
+- **Speed:** `--no-cache` · `--jobs N`
+- **Tests and coverage:** `--coverage <file>` (repeatable) · `--no-coverage` · `--min-coverage <pct>`
 - **Rules:** `--config <file>` · `--no-config` · `--ext <path>` · `--no-ext` · `--list` · `--fail-on <sev>` · `--max-complexity N` (10) · `--max-function-lines N` (50) · `--max-params N` (5) · `--max-file-lines N` (500)
 
 Extension file names can be suffixes (`.go`), exact names (`Dockerfile`), name patterns
@@ -441,6 +506,11 @@ document themselves with `explain`, `bad` and `good` (see [Adding rules](#adding
 
 ## Speed
 
+Files are read and analyzed in parallel, one task per CPU by default (`--jobs N` or `-j N`
+to choose; `-j 1` is serial). Results are the same at any job count. On 1,600 files and
+508,000 lines of Go and JavaScript on a 10-core Mac, a first scan takes 4.7 seconds instead of 12.9;
+the cross-file checks (duplicates, dead code, suppressions, coverage) still run on one core.
+
 Each file's own results (pattern rules, metrics, function list) are cached in
 `.sift/cache/` under the scanned folder. They are reused while the file's text, Sift's
 version, the rules, the languages and the limits stay the same. The cross-file checks
@@ -467,6 +537,8 @@ always safe. Library scans don't cache.
 | `src/ignores.auk` | `sift:ignore` comments: parsing, applying, unused and unknown ones |
 | `src/taint.auk` | the data-flow check that re-grades injection findings |
 | `src/deadcode.auk` | private functions nothing uses |
+| `src/testcheck.auk` | finds tests and the ones that can't fail |
+| `src/coverage.auk` | coverage reports (LCOV, Cobertura, Go, JaCoCo) and test reach |
 | `src/explain.auk`, `src/docs.auk` | `sift explain` and the documentation of every built-in rule |
 | `src/mdreport.auk` | the Markdown report |
 | `src/cache.auk` | the per-file result cache |

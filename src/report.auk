@@ -76,6 +76,8 @@ pub fn text(
   o.push(
     term.gray("{s.files} files · {thousands(s.loc)} lines of code · {s.functions} functions · {langs}"),
   )
+  let at = scanned(s.scan)
+  if at != "" { o.push(term.gray(at)) }
   o.push("")
   var head =
     "  " + grade_color(s.grade, " {s.grade} ") + "  " + term.bold("Overall {s.overall}/100")
@@ -117,6 +119,7 @@ pub fn text(
     v => sev_color(v, "{s.by_sev.get(v.name()) else 0} {v.name()}"),
   ).join(term.gray(" · "))
   o.push("  " + term.bold("Findings") + "   {sevs}")
+  for l in tests_lines(s.tests) { o.push(l) }
 
   if s.hotspots.len() > 0 {
     o.push("")
@@ -124,6 +127,17 @@ pub fn text(
     for h in s.hotspots.take(5) {
       o.push("  {term.pad_left(str(h.penalty), 5)}  {h.file} {term.gray("({h.count})")}")
     }
+  }
+
+  match s.tests.coverage {
+    some(cs) => if cs.files.filter(f => f.percent < 100.0).len() > 0 {
+      o.push("")
+      o.push(term.bold("Least covered") + term.gray("  (line coverage from {cs.sources.join(", ")})"))
+      for f in cs.files.filter(f => f.percent < 100.0).take(5) {
+        o.push("  {term.pad_left("{f.percent:.1}%", 6)}  {f.path} {term.gray("({f.covered}/{f.lines} lines)")}")
+      }
+    }
+    none => {}
   }
 
   if s.churn.len() > 0 {
@@ -143,6 +157,55 @@ pub fn text(
   findings_list(&o, fs_, limit, min_sev, blames, x)
   o.push("")
   o.join("\n")
+}
+
+/// `Scanned 2026-12-08 18:50 UTC · main @ 63db0ac4`, or "" when neither is known.
+pub fn scanned(s: model.ScanInfo): str {
+  var parts: [str] = []
+  if s.time.len() >= 16 { parts.push("Scanned {s.time[0..10]} {s.time[11..16]} UTC") }
+  let at = vcs.describe(s)
+  if at != "" { parts.push(at) }
+  parts.join(" · ")
+}
+
+fn pct_color(p: float, text: str): str = if p >= 80.0 {
+  term.green(text)
+} else if p >= 50.0 {
+  term.yellow(text)
+} else {
+  term.red(text)
+}
+
+/// The Tests and Coverage lines of the scorecard.
+pub fn tests_lines(t: model.TestStats): [str] {
+  var o: [str] = []
+  if t.tests == 0 && t.coverage is none {
+    if t.functions > 0 { o.push("  " + term.bold("Tests") + "      " + term.yellow("no tests found")) }
+    return o
+  }
+  let n = (k: int, one: str) => if k == 1 { "1 {one}" } else { "{k} {one}s" }
+  var line = "  " + term.bold("Tests") + "      {n(t.tests, "test")} in {n(t.test_files, "file")}"
+  if t.skipped > 0 { line = line + term.yellow(" ({t.skipped} skipped)") }
+  if t.functions > 0 {
+    line = line + term.gray(" · ") + pct_color(t.referenced_percent, "{t.referenced_percent:.0}%") +
+      term.gray(" of functions named in tests")
+  }
+  o.push(line)
+  match t.coverage {
+    some(cs) => {
+      var c = "  " + term.bold("Coverage") + "   " + pct_color(cs.percent, "{cs.percent:.1}%") +
+        " of {thousands(cs.lines)} lines"
+      if cs.diff_lines > 0 {
+        c = c + term.gray(" · changed lines ") + pct_color(cs.diff_percent, "{cs.diff_percent:.1}%") +
+          term.gray(" ({cs.diff_covered}/{cs.diff_lines})")
+      }
+      if cs.files_missing > 0 { c = c + term.gray(" · {cs.files_missing} files not in the report") }
+      c = c + term.gray("  ({cs.sources.join(", ")})")
+      o.push(c)
+    }
+    none => {}
+  }
+  o
 }
 
 /// For hooks and CI logs: one line of totals, then the findings.
@@ -214,4 +277,4 @@ fn findings_list(
   }
 }
 
-pub let VERSION = "0.4.0"
+pub let VERSION = "0.5.0"

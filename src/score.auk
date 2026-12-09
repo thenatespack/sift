@@ -41,6 +41,8 @@ pub struct Summary {
   hotspots: [Hotspot],
   churn: [ChurnSpot],  // change hotspots from git history ([] outside git)
   churn_months: int,
+  tests: model.TestStats,  // tests, test reach and coverage (set by the caller)
+  scan: model.ScanInfo,    // when, and on which commit (set by the caller)
 }
 
 pub fn grade(score: int): str = if score >= 90 {
@@ -156,6 +158,8 @@ pub fn summarize(
     hotspots,
     churn: [],
     churn_months: 0,
+    tests: model.NO_TESTS,
+    scan: model.NO_SCAN,
   }
 }
 

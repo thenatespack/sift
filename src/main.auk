@@ -44,9 +44,17 @@ git:
   --history-commits <n>    how many commits --scan-history reads (default 1000)
   --record                 add this run's scores to .sift/history.jsonl (the trend)
 
+tests and coverage:
+  --coverage <file>        read a coverage report: LCOV, Cobertura XML, Go cover profile or
+                           JaCoCo XML; repeatable (default: look for coverage/lcov.info,
+                           coverage.xml, coverage.out, jacoco.xml and the like)
+  --no-coverage            don't read any coverage report
+  --min-coverage <pct>     exit with 1 if line coverage is below this percentage
+
 speed:
   --no-cache               analyze every file again instead of reusing unchanged files'
                            results from .sift/cache (also: cache = false in .sift.toml)
+  -j, --jobs <n>           analyze files in this many parallel tasks (default: one per CPU)
 
 rules and limits:
   --config <file>          read settings from this file instead of the nearest .sift.toml
@@ -102,6 +110,10 @@ struct Opts {
   history_commits: int,
   churn_months: int,
   cache: bool,
+  coverage: [str],
+  no_coverage: bool,
+  jobs: int,
+  min_coverage: float,
 }
 
 fn int_arg(args: [str], i: int, flag: str): int! {
@@ -152,6 +164,10 @@ fn parse(args: [str], cfg: config.Config): Opts! {
     history_commits: 1000,
     churn_months: cfg.churn_months,
     cache: cfg.cache,
+    coverage: [],
+    no_coverage: false,
+    jobs: 0,
+    min_coverage: cfg.min_coverage,
   }
   var i = 1
   var root_set = false
@@ -190,6 +206,22 @@ fn parse(args: [str], cfg: config.Config): Opts! {
       "--scan-history" => o.scan_history = true
       "--no-config" => o.no_config = true
       "--no-cache" => o.cache = false
+      "--no-coverage" => o.no_coverage = true
+      "--jobs" | "-j" => {
+        o.jobs = int_arg(args, i + 1, "--jobs needs a number")?
+        i += 1
+      }
+      "--coverage" => {
+        o.coverage.push(str_arg(args, i + 1, "--coverage needs a file name")?)
+        i += 1
+      }
+      "--min-coverage" => {
+        let v = str_arg(args, i + 1, "--min-coverage needs a percentage")?
+        o.min_coverage = float.parse(v.strip_suffix("%") else v) else {
+          return fail("--min-coverage needs a percentage, got `{v}`")
+        }
+        i += 1
+      }
       "--no-baseline" => o.baseline = ""
       "--history-commits" => {
         o.history_commits = int_arg(args, i + 1, a)?
@@ -330,6 +362,16 @@ fn explain_cmd(args: [str]): int! uses fs, env, proc {
   }
 }
 
+/// The branch a CI job checked out (its checkout is a detached HEAD): GitHub pull requests,
+/// GitHub pushes, GitLab. "" elsewhere.
+fn ci_branch(): str uses env {
+  for k in ["GITHUB_HEAD_REF", "GITHUB_REF_NAME", "CI_COMMIT_REF_NAME"] {
+    let v = env.get(k) else ""
+    if v != "" { return v }
+  }
+  ""
+}
+
 fn main(args: [str]): int! uses fs, env, proc, time {
   if args.contains("-h") || args.contains("--help") {
     print(USAGE)
@@ -360,6 +402,19 @@ fn main(args: [str]): int! uses fs, env, proc, time {
     severity: cfg.severity,
     require_reason: cfg.require_reason,
     cache: o.cache && is_dir,
+    jobs: o.jobs,
+    coverage: if o.no_coverage {
+      []
+    } else if o.coverage.len() > 0 {
+      coverage.load(o.coverage)?
+    } else if cfg.coverage.len() > 0 {
+      coverage.load(cfg.coverage)?
+    } else if is_dir {
+      // Reports found in the usual places: a broken one is skipped, not fatal.
+      coverage.discover(o.root).map(p => coverage.load([display(p)]) else []).flat_map(d => d)
+    } else {
+      []
+    },
   }
   let cache_key = if st.cache { cache.key(reg, o.limits) } else { "" }
   let prev = if st.cache { cache.load(abs, cache_key) } else { {} }
@@ -418,7 +473,16 @@ fn main(args: [str]): int! uses fs, env, proc, time {
     }
   }
 
-  var summary = score.summarize(project_name(abs), abs, srcs, findings, nfuncs)
+  let now = time.now()
+  var summary = score.Summary {
+    tests: an.tests,
+    scan: match top {
+      // A CI checkout is detached: its branch comes from the environment.
+      some(t) => vcs.head(t, blame.iso(now / 1000), ci_branch())
+      none => model.ScanInfo { time: blame.iso(now / 1000), ..model.NO_SCAN }
+    },
+    ..score.summarize(project_name(abs), abs, srcs, findings, nfuncs),
+  }
   match top {
     some(t) => if o.churn_months > 0 {
       let c = vcs.churn(t, rel_root, o.churn_months)
@@ -486,6 +550,23 @@ fn main(args: [str]): int! uses fs, env, proc, time {
       none => false
     })
     scope.push(if o.staged { "in the staged changes" } else { "on lines changed since {o.since}" })
+    // Coverage of the changed lines (all of a new file's).
+    if an.covered.len() > 0 {
+      var changed: {str: [int]} = {}
+      for s in srcs {
+        let rp = repo_path.get(s.path) else { continue }
+        if ch.new_files.contains(rp) {
+          changed[s.path] = (an.covered.get(s.path) else {}).keys()
+        } else {
+          match ch.lines.get(rp) {
+            some(ls) => changed[s.path] = ls
+            none => {}
+          }
+        }
+      }
+      let (n, c) = coverage.diff(an.covered, changed)
+      summary = score.Summary { tests: coverage.with_diff(summary.tests, n, c), ..summary }
+    }
   }
 
   // git blame for the findings that will actually be shown or exported.
@@ -536,11 +617,7 @@ fn main(args: [str]): int! uses fs, env, proc, time {
   var trend: [history.Entry] = []
   if is_dir {
     if o.record {
-      let commit = match top {
-        some(t) => (proc.run("git", ["-C", t, "rev-parse", "--short=8", "HEAD"]) else "").trim()
-        none => ""
-      }
-      trend = history.record(abs, history.entry(summary, time.now(), commit))?
+      trend = history.record(abs, history.entry(summary, now, summary.scan.short_commit))?
     } else {
       trend = history.read(abs)
     }
@@ -591,7 +668,7 @@ fn main(args: [str]): int! uses fs, env, proc, time {
       trend,
       repo_url,
       sha: match top {
-        some(t) => env.get("GITHUB_SHA") else (proc.run("git", ["-C", t, "rev-parse", "HEAD"]) else "").trim()
+        some(_) => env.get("GITHUB_SHA") else summary.scan.commit
         none => ""
       },
       paths: repo_path,
@@ -654,6 +731,8 @@ fn main(args: [str]): int! uses fs, env, proc, time {
         paths,
         blames,
         help,
+        scan: summary.scan,
+        repo_url,
       }),
     )?
     if !quiet_files { term.println(term.gray("SARIF: {o.sarif}")) }
@@ -664,10 +743,25 @@ fn main(args: [str]): int! uses fs, env, proc, time {
     some(t) => out.filter(f => f.sev.rank() >= t.rank()).len()
     none => 0
   }
+  // --min-coverage: the changed lines' coverage with --since/--staged, else the whole project's.
+  var low_coverage = false
+  if o.min_coverage > 0.0 {
+    match summary.tests.coverage {
+      some(cs) => {
+        let (what, p) = if cs.diff_lines > 0 { ("changed lines", cs.diff_percent) } else { ("lines", cs.percent) }
+        if p < o.min_coverage {
+          eprint("sift: coverage of {what} is {p}%, below --min-coverage {o.min_coverage}%")
+          low_coverage = true
+        }
+      }
+      none => {
+        eprint("sift: --min-coverage needs a coverage report (see --coverage)")
+        low_coverage = true
+      }
+    }
+  }
   if failing > 0 {
     eprint("sift: {failing} finding(s) at or above --fail-on threshold")
-    1
-  } else {
-    0
   }
+  if failing > 0 || low_coverage { 1 } else { 0 }
 }

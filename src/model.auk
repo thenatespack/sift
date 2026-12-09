@@ -117,3 +117,52 @@ pub fn weight(s: Sev): int = match s {
 
 pub let CATEGORIES: [Category] = [Security, Quality, Smell, Debt]
 pub let SEVERITIES: [Sev] = [Critical, High, Medium, Low, Info]
+
+/// Line coverage for one file, from a coverage report.
+pub struct FileCoverage { path: str, lines: int, covered: int, percent: float }
+
+/// What a coverage report says about the scanned files.
+pub struct CoverageStats {
+  sources: [str],      // the report files read
+  lines: int,          // executable lines in scanned files the report covers
+  covered: int,
+  percent: float,
+  files_matched: int,  // scanned code files found in the report
+  files_missing: int,  // scanned code files the report doesn't mention
+  diff_lines: int,     // with --since/--staged: changed executable lines
+  diff_covered: int,
+  diff_percent: float,
+  files: [FileCoverage],  // least covered first (at most 20)
+}
+
+/// The project's tests, and how much of the code they reach.
+pub struct TestStats {
+  test_files: int,
+  tests: int,
+  skipped: int,
+  functions: int,             // functions outside test code
+  referenced: int,            // ... named somewhere in test code
+  referenced_percent: float,
+  coverage: CoverageStats?,   // from a coverage report, when there is one
+}
+
+pub let NO_TESTS = TestStats {
+  test_files: 0,
+  tests: 0,
+  skipped: 0,
+  functions: 0,
+  referenced: 0,
+  referenced_percent: 0.0,
+  coverage: none,
+}
+
+/// When a scan ran and on which commit, so a report can be tied to the code it describes.
+pub struct ScanInfo {
+  time: str,          // UTC, ISO 8601 ("2026-12-08T18:50:12Z"); "" when not recorded
+  commit: str,        // full HEAD hash, "" outside git
+  short_commit: str,
+  branch: str,        // "" when detached and not known from CI
+  dirty: bool,        // tracked files had uncommitted changes: the scan isn't exactly `commit`
+}
+
+pub let NO_SCAN = ScanInfo { time: "", commit: "", short_commit: "", branch: "", dirty: false }
